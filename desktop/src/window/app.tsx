@@ -7,6 +7,7 @@ import type { Theme } from "./components/hooks.ts";
 import { Who } from "./components/icons.tsx";
 import { OverlayProvider, useOverlays } from "./components/overlays.tsx";
 import { Banner, Rail } from "./components/rail.tsx";
+import { Shortcuts } from "./components/shortcuts.tsx";
 import { createTaskLock, TaskLockContext } from "./components/task-lock.ts";
 import { ShellContext } from "./context.ts";
 import type { OpenTask, Screen, Shell, Tab } from "./context.ts";
@@ -91,6 +92,7 @@ export function App({ bridge, start = {} }: { bridge: Bridge; start?: Start }) {
       {project && (
         <ProjectWindow key={project.path} bridge={bridge} start={start} theme={theme} setTheme={setTheme} onClosed={() => void readProject()} />
       )}
+      <Shortcuts />
       <QuitQuestion bridge={bridge} />
     </OverlayProvider>
   );

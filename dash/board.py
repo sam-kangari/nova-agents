@@ -87,11 +87,11 @@ def draw(app):
         panels.feed(app, top, 0, low, split)
         if split != w:
             panels.detail(app, top, split, low, w - split, app.selected())
-    panels.footer(app,
-                  " ←→ column  ↑↓ select  Enter inspect  n new  e edit  +/- effort  a approve  x cancel  b overview  S settings  ? keys  q quit",
-                  " ←→↑↓  Enter  n new  e edit  a approve  b overview  S settings  ? keys  q quit",
-                  " ←→↑↓  Enter  n new  e edit  b overview  S settings  ? keys  q quit",
-                  " b overview  S settings  ? keys  q quit")
+    panels.task_footer(app,
+                       " ←→ column  ↑↓ select  Enter inspect  n new  e edit  +/- effort  x cancel  b overview  S settings  ? keys  q quit",
+                       " ←→↑↓  Enter  n new  e edit  b overview  S settings  ? keys  q quit",
+                       " b overview  S settings  ? keys  q quit",
+                       " b overview")
 
 
 def draw_inspect(app):
@@ -99,7 +99,8 @@ def draw_inspect(app):
     task = app.selected()
     panels.detail(app, 0, 0, h - 1, w, task, full=True)
     other = "task" if app.log_view else "live log"
-    panels.footer(app,
-                  " Enter %s  Esc back  ↑↓ scroll  e edit  a approve  R reject  r requeue  x cancel  D remove  q quit" % other,
-                  " Enter %s  Esc back  ↑↓ scroll  e edit  q quit" % other,
-                  " Enter %s  Esc back" % other)
+    panels.task_footer(app,
+                       " Enter %s  Esc back  ↑↓ scroll  e edit  x cancel  D remove  q quit" % other,
+                       " Enter %s  Esc back  ↑↓ scroll  e edit  q quit" % other,
+                       " Enter %s  Esc back" % other,
+                       " Esc back")

@@ -1,6 +1,14 @@
 // Normal macOS application menu (with Edit roles for copy/paste) and menu bar tray.
-import { Menu, nativeImage, Tray } from "electron";
+import { BrowserWindow, Menu, nativeImage, Tray } from "electron";
 import type { MenuItemConstructorOptions } from "electron";
+
+/** The window listens for this event itself, so no bridge call is needed. */
+function showShortcuts(): void {
+  const window = BrowserWindow.getAllWindows()[0];
+  if (!window) return;
+  window.show();
+  void window.webContents.executeJavaScript('dispatchEvent(new Event("nova:shortcuts"))').catch(() => {});
+}
 
 export function installAppMenu(onRequestQuit: () => void): void {
   const template: MenuItemConstructorOptions[] = [
@@ -54,6 +62,10 @@ export function installAppMenu(onRequestQuit: () => void): void {
         { type: "separator" },
         { role: "front" },
       ],
+    },
+    {
+      role: "help",
+      submenu: [{ label: "Keyboard Shortcuts", click: showShortcuts }],
     },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));

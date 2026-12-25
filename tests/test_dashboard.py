@@ -268,6 +268,37 @@ class RenderTests(Board):
                     with self.subTest(size=(w, h), screen=name, empty=empty):
                         app.draw()
 
+    def test_selected_task_shortcuts_on_all_task_views(self):
+        for status in ("review", "blocked", "failed"):
+            self.task("T-0001", status)
+            hint = "a approve  r send back" if status == "review" else "r queue again"
+            for w, h in [(36, 10), (80, 24), (160, 45)]:
+                app = self.app(w, h)
+                for key in ("3" if status == "review" else "4", "b", "\n"):
+                    app.key(key)
+                    app.draw()
+                    self.assertTrue(app.screen.text().splitlines()[-1].strip().startswith(hint))
+
+    def test_review_hint_and_agent_time(self):
+        self.task("T-0001", "review", runs=[{"started": 0, "finished": 720},
+                                           {"started": 800, "finished": 830}, {"started": 900}])
+        app = self.app()
+        app.key("3")
+        app.draw()
+        self.assertIn("Enter to read the result", app.screen.text())
+        narrow = self.app(36, 10)
+        narrow.key("3")
+        narrow.draw()
+        self.assertNotIn("Enter to read the result", narrow.screen.text())
+        app.key("\n")
+        app.draw()
+        self.assertIn("Time  12m 30s in 2 runs", app.screen.text())
+        app.key("s")
+        app.draw()
+        self.assertIn("Total agent time  1m 30s", app.screen.text())
+        self.assertEqual(data.task_time(data.normalise({"status": "running", "started": 5}), 50), "45s in 1 run")
+        self.assertEqual(data.task_time(data.normalise({}), 50), "0s in 0 runs")
+
     def test_overview_content(self):
         self.seed()
         app = self.app(100, 30)
@@ -726,6 +757,21 @@ class ActionTests(Board):
         self.assertTrue(app.flash_error)
         app.draw()
         self.assertIn("deps must exist", app.screen.text())
+
+    def test_review_r_requires_a_note_and_issues_requeue_directly(self):
+        self.task("T-0001", "review")
+        app = self.app()
+        self.press(app, "3", "b", "\n", "r", "\n")
+        self.assertIsNotNone(app.modal)
+        self.assertEqual(self.args(), [])
+        self.type(app, "fix it")
+        app.key("\n")
+        self.assertEqual(self.args(), [["reject", "T-0001", "--note", "fix it"]])
+        for status in ("blocked", "failed"):
+            self.task("T-0001", status)
+            app = self.app()
+            self.press(app, "4", "r")
+            self.assertEqual(self.args(), [["requeue", "T-0001"]])
 
     def test_effort_approve_reject_requeue(self):
         self.task("T-0001", "review")

@@ -60,7 +60,8 @@
   font-weight: 700;
   text-align: center;
 }
-.new-task { margin-top: var(--s2); flex: none; }
+.new-task { position: relative; margin-top: var(--s2); flex: none; }
+.shortcuts-open { flex: none; min-height: 26px; font-size: var(--fs-s); color: var(--text-2); }
 .team-state { display: grid; gap: 6px; padding: var(--s2); border-top: 1px solid var(--line); }
 .team-word { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: var(--fs-s); }
 .team-state.on .team-word { color: var(--ok); }
@@ -287,6 +288,8 @@ button.agent:hover { border-color: var(--c); }
 .status-box .link { overflow-wrap: anywhere; }
 .effort-row { display: flex; align-items: center; gap: var(--s2); min-width: 0; font-size: var(--fs-s); }
 .effort-row .label { font-weight: 600; }
+.effort-row .seg, .spent { flex: none; }
+.spent { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tabs { display: flex; gap: var(--s1); padding: 0 var(--s5); border-bottom: 1px solid var(--line); }
 .tabs button { padding: 6px 10px 8px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--text-2); cursor: pointer; }
 .tabs button[aria-selected="true"] { color: var(--text); font-weight: 700; border-bottom-color: var(--accent); }
@@ -340,6 +343,16 @@ fieldset .choice .hint { margin-top: 0; }
 summary { cursor: pointer; font-weight: 600; color: var(--accent); }
 .more-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); padding-top: var(--s3); }
 .more-grid .wide { grid-column: 1 / -1; }
+
+/* ---------- keyboard shortcuts ---------- */
+.sheet.shortcuts-sheet { width: 820px; }
+.shortcuts { min-height: 0; columns: 2; column-gap: var(--s5); }
+.shortcuts section { break-inside: avoid; padding-bottom: var(--s4); }
+.shortcuts h3 { margin-bottom: var(--s1); }
+.shortcuts dl > div { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: var(--s2); padding: 4px 0; border-top: 1px solid var(--line); align-items: start; }
+.shortcuts dt { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.shortcuts dd { font-size: var(--fs-s); }
+.shortcuts .hint { padding-top: var(--s1); }
 
 /* ---------- welcome ---------- */
 .welcome { height: 100%; overflow: auto; position: relative; }
@@ -414,6 +427,9 @@ summary { cursor: pointer; font-weight: 600; color: var(--accent); }
   .nav { flex-direction: column; gap: 2px; padding: 6px 2px; font-size: var(--fs-xs); text-align: center; }
   .badge { position: absolute; top: 2px; right: 6px; }
   .new-task { flex-direction: column; gap: 2px; font-size: var(--fs-xs); padding: 6px 2px; margin-top: 0; }
+  .new-task .key { position: absolute; top: 2px; right: 3px; min-width: 14px; padding: 0 2px; line-height: 13px; }
+  .shortcuts-open { padding: 2px; }
+  .shortcuts-open > span { display: none; }
   .team-state { padding: var(--s2) 0; justify-items: center; text-align: center; }
   .team-word { flex-direction: column; gap: 2px; font-size: var(--fs-xs); }
   .team-state .btn { padding: 2px 4px; font-size: var(--fs-xs); white-space: normal; width: 100%; }

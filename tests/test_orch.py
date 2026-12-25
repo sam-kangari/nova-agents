@@ -344,7 +344,30 @@ class OrchTests(unittest.TestCase):
         self.assertEqual(result["total"]["busy_seconds"], 105)
         self.assertEqual(result["per_hour"], [1] + [0] * 22 + [1])
         self.assertEqual(len(self.data("stats")["per_hour"]), 24)
-        self.assertIn("AVG (s)", self.cli("stats").stdout)
+        self.assertIn("AGENT TIME", self.cli("stats").stdout)
+
+    def test_show_and_stats_time_and_reset_archive(self):
+        tid = self.add()
+        runs = [{"started": 0, "finished": 720}, {"started": 800, "finished": 830}, {"started": 900}]
+        self.write_task(tid, status="review", runs=runs)
+        self.assertIn("Time  : 12m 30s in 2 runs", self.cli("show", tid).stdout)
+        self.assertEqual(self.task(tid), json.loads((self.home / "state/tasks" / (tid + ".json")).read_text()))
+        self.assertIn("12m 30s", self.cli("stats").stdout)
+        self.assertEqual(self.data("stats")["total"]["busy_seconds"], 750)
+        self.cli("reset", "--yes")
+        self.assertEqual(self.data("stats")["total"]["busy_seconds"], 0)
+        saved = next((self.home / "archive").glob("*/tasks/" + tid + ".json"))
+        self.assertEqual(json.loads(saved.read_text())["runs"], runs)
+
+    def test_reset_refuses_running_task_before_archiving(self):
+        tid = self.add()
+        self.cli("claim", "codex")
+        before = self.snapshot()
+        error = self.cli("reset", "--yes", code=1).stderr
+        self.assertIn("running", error)
+        self.assertIn(tid, error)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.home / "archive").exists())
 
     def test_invalid_inputs_never_change_state(self):
         tid = self.add()

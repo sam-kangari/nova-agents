@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Task } from "../../shared/types.ts";
 import { useActions } from "../actions.tsx";
-import { Icon } from "../components/icons.tsx";
+import { Icon, KeyCap } from "../components/icons.tsx";
 import type { IconName } from "../components/icons.tsx";
 import { useOverlays } from "../components/overlays.tsx";
 import { OFFLINE_MESSAGE, runTaskAction, useTaskLock, useTaskLocked } from "../components/task-lock.ts";
@@ -39,9 +39,11 @@ export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
     );
   }
 
-  const button = (key: string, label: string, icon: IconName, cls: string, run: () => void) => (
-    <button type="button" key={key} className={`btn ${cls}`} data-key={key} disabled={off} onClick={run}>
-      <Icon name={icon} size={14} />{label}
+  // `shortcut` is also how the panel's key finds the button to press.
+  const button = (key: string, label: string, icon: IconName, cls: string, run: () => void, shortcut?: "a" | "r") => (
+    <button type="button" key={key} className={`btn ${cls}`} data-key={key} disabled={off} aria-keyshortcuts={shortcut}
+      onClick={run}>
+      <Icon name={icon} size={14} />{label}{shortcut && <KeyCap>{shortcut.toUpperCase()}</KeyCap>}
     </button>
   );
   const edit = button("act-edit", "Edit", "edit", "", () => {
@@ -49,7 +51,8 @@ export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
     setTimeout(() => document.getElementById("edit-title")?.focus());
   });
   const cancel = button("act-cancel", "Cancel task", "cancelled", "danger", () => actions.askStop(task));
-  const requeue = (cls: string) => button("act-requeue", "Queue again", "retry", cls, () => void actions.requeue(task));
+  const requeue = (cls: string, shortcut?: "r") =>
+    button("act-requeue", "Queue again", "retry", cls, () => void actions.requeue(task), shortcut);
   let left;
   let right;
   if (task.status === "review") {
@@ -58,8 +61,8 @@ export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
       button("act-back", "Send back", "back", "big", () => {
         shell.setOpen({ id: task.id, tab: "result", mode: "sendBack" });
         setTimeout(() => document.getElementById("note")?.focus());
-      }),
-      button("act-approve", "Approve", "check", "primary big", () => void actions.approve(task)),
+      }, "r"),
+      button("act-approve", "Approve", "check", "primary big", () => void actions.approve(task), "a"),
     ];
   } else if (task.status === "running") {
     right = button("act-stop", "Stop", "stop", "danger big", () => actions.askStop(task));
@@ -68,7 +71,7 @@ export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
     right = edit;
   } else if (task.status === "blocked" || task.status === "failed") {
     left = cancel;
-    right = [edit, requeue("primary big")];
+    right = [edit, requeue("primary big", "r")];
   } else {
     left = button("act-remove", "Remove", "trash", "danger", () => void actions.remove(task));
     right = [edit, requeue("")];

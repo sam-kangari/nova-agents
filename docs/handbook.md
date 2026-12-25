@@ -63,12 +63,12 @@ Nova Agents runs a team of coding agents inside one `tmux` window, which splits 
 6. When a worker finishes, the task moves to `REVIEW` and the architect checks the result.
 7. Often the architect approves or rejects it for you. You can also check it yourself.
 8. To check a task yourself, focus the `DASHBOARD` pane, press `3` for `REVIEW`, and press `Enter` to read the result.
-9. Press `a` to approve it (it moves to `HISTORY`), or press `R` to send it back with a note.
+9. Press `a` to approve it (it moves to `HISTORY`), or press `r` to send it back with a note. `R` also works.
 10. Run `git diff` in the `SHELL` pane to inspect changes. When done, exit the architect pane or run `nova-agents kill` to close the team.
 
 ## 5. Keyboard shortcuts
 
-Keys are case sensitive. For example, `r` and `R`, `s` and `S`, `m` and `M`, and `d` and `D` do different things.
+Keys are case sensitive. For example, `s` and `S`, `m` and `M`, and `d` and `D` do different things.
 
 ### Moving between panes (tmux)
 
@@ -102,8 +102,8 @@ The `tmux` prefix key is `Ctrl-b` by default (you can change it in your `tmux` c
 | `e` | Edit the selected task (not while `running`) |
 | `+` or `=` / `-` | Raise / lower task effort (`low`, `medium`, `high`) |
 | `a` | Approve the selected task (must be in `REVIEW`) |
-| `R` | Reject the selected task with a note |
-| `r` | Put the selected task back in `QUEUED` (asks confirmation if `running`) |
+| `r` or `R` in `REVIEW` | Send the task back with a note |
+| `r` outside `REVIEW` | Queue again (asks for confirmation if running) |
 | `x` | Cancel an open task (asks confirmation) |
 | `D` | Remove a task to trash (not while `running`; asks confirmation) |
 | `u` | Undo the last task remove from this session |
@@ -122,7 +122,7 @@ The `tmux` prefix key is `Ctrl-b` by default (you can change it in your `tmux` c
 | `↑` `↓` or `k` `j` | Scroll one line |
 | `PgUp` / `PgDn` | Scroll 10 lines |
 | `0` | Leave detail view and turn auto-follow back on |
-| `e` `+` `=` `-` `a` `R` `r` `x` `D` | Same task actions as the main screen |
+| `e` `+` `=` `-` `a` `R` `r` `x` `D` | Same as the main screen. In review, `a` approves and `r` or `R` sends back with a note. Elsewhere `r` queues again. |
 | `q` / `Q` / `Ctrl-C` | Quit the dashboard |
 
 ### Models screen (`M`)
@@ -172,7 +172,7 @@ The `tmux` prefix key is `Ctrl-b` by default (you can change it in your `tmux` c
 - **Add a task myself**: Press `n` in the dashboard, fill in the fields, and press `Ctrl-S`. Or run `orch add --to codex --title "Add tests"` in the shell pane.
 - **Watch a worker live**: Move to the worker pane with `prefix` + arrow keys. You can also press `Enter` twice on a running task in the dashboard, or run `orch tail T-0001`.
 - **Approve**: Select a task in `REVIEW` (`3`) and press `a` in the dashboard. Or run `orch approve T-0001` in the shell pane.
-- **Send back with a note**: Select the task in the dashboard, press `R`, type your note, and press `Enter`. Or run `orch reject T-0001 --note "Fix edge case"`.
+- **Send back with a note**: Select a task in `REVIEW`, press `r` or `R`, type your note, and press `Enter`. Or run `orch reject T-0001 --note "Fix edge case"`.
 - **Stop a running task**: Select the task in the dashboard, press `x`, then press `y`. Or run `orch cancel T-0001`.
 - **Undo a remove**: Press `u` in the dashboard to restore the last task removed in this session. Or run `orch restore T-0001` (use `orch trash` to list removed tasks).
 - **Change a model**: Press `M` in the dashboard, pick a lane and effort cell, press `Enter`, set the model, and press `Ctrl-S`. Or run `orch model codex high gpt-6-astra`.
@@ -186,7 +186,8 @@ The `tmux` prefix key is `Ctrl-b` by default (you can change it in your `tmux` c
 - **Reopen the dashboard after `q`**: In the `DASHBOARD` pane, press `↑` then `Enter` to run it again. Or run `python3 .orchestra/dashboard.py` in your project folder.
 - **Restart it**: Run `nova-agents restart` in your project folder. Your board tasks and history are kept.
 - **Use it in a second project**: Clone Nova Agents into `.orchestra` in the second project and set a unique `ORCH_SESSION` name in its `config.sh`. Start that second project with `bash .orchestra/start.sh`.
-- **Start with a clean board**: Wait until no task is running. Then run `orch reset --yes` in the shell pane. This archives old tasks to `.orchestra/archive/` and creates an empty board.
+- **See how much time was spent**. Press `Enter` on a task or run `orch show T-0001` to see time across its runs. Press `s` or run `orch stats` to see total agent time for the board. Agent time adds up the time agents worked, including retries and work in progress. Two agents working for 10 minutes at the same time count as 20 minutes.
+- **Start the time from zero**. Wait for all running tasks to finish, then run `orch reset --yes` in the terminal. This moves the whole board and its run history to `.orchestra/archive/` and opens an empty board with zero agent time. Nothing is deleted.
 
 ## 7. Task states
 
@@ -194,7 +195,7 @@ The `tmux` prefix key is `Ctrl-b` by default (you can change it in your `tmux` c
 |---|---|---|
 | `queued` | Waiting for a free worker or for `deps` to finish | Wait, edit (`e`), change effort (`+`/`-`), or cancel (`x`) |
 | `running` | A worker is running this task right now | Watch its pane or live log (`Enter` twice), or cancel (`x`) |
-| `review` | Worker finished and submitted a result | Inspect (`Enter`), then approve (`a`) or reject with a note (`R`) |
+| `review` | Worker finished and submitted a result | Inspect (`Enter`), then approve (`a`) or send back with a note (`r` or `R`) |
 | `blocked` | Worker could not continue and recorded a reason | Read reason (`Enter`), fix the blocker, then requeue (`r`) |
 | `failed` | Worker exited with an error or timed out | Read live log (`Enter` twice), fix or raise effort (`+`), then requeue (`r`) |
 | `done` | Approved or marked done | Nothing needed; remove to trash (`D`) if you want to tidy up |
@@ -232,7 +233,7 @@ The `tmux` prefix key is `Ctrl-b` by default (you can change it in your `tmux` c
 4. `prefix` then `d` - Detach while the team keeps running (`nova-agents` brings you back).
 5. `1`-`5` (dashboard) - Switch tabs (`QUEUED`, `RUNNING`, `REVIEW`, `ISSUES`, `HISTORY`).
 6. `Enter` (dashboard) - Open task detail; press `Enter` again for the live log (`Esc` goes back).
-7. `a` / `R` (dashboard) - Approve a `REVIEW` task, or reject it with a note.
+7. `a` / `r` (dashboard) - In `REVIEW`, approve or send back with a note (`R` also works). On blocked or failed tasks, `r` queues again.
 8. `x` (dashboard) - Cancel an open or running task (confirm with `y`).
 9. `M` / `S` (dashboard) - Open Models (`M`) or Settings (`S`) to change models or turn workers on/off.
 10. `nova-agents kill` - Stop all workers and close the team cleanly.

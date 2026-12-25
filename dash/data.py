@@ -115,6 +115,10 @@ def normalise(task):
     t["from"] = ident(str(t.get("from") or "user"))
     t["effort"] = str(t.get("effort") or "medium")
     t["priority"] = number(t.get("priority"), 2)
+    runs = t.get("runs")
+    if not runs and t.get("started") is not None:
+        runs = [{"started": t["started"], "finished": t.get("finished")}]
+    t["runs"] = [run for run in runs if isinstance(run, dict)] if isinstance(runs, list) else []
     for key in ("created", "updated", "started", "finished"):
         t[key] = number(t.get(key))
     if "order" in t:
@@ -257,15 +261,28 @@ def claude_model(session):
         return None, None
 
 
-def duration(seconds):
+def task_time(task, now):
+    seconds = count = 0
+    for run in task["runs"]:
+        start = number(run.get("started"), None)
+        end = number(run.get("finished"), None)
+        if start is None or (end is None and task["status"] != "running"):
+            continue
+        seconds += max(0, (now if end is None else end) - start)
+        count += 1
+    return "%s in %d %s" % (duration(seconds, spaced=True), count, "run" if count == 1 else "runs")
+
+
+def duration(seconds, spaced=False):
     s = max(0, int(seconds))
     if s < 60:
         return "%ds" % s
+    gap = " " if spaced else ""
     if s < 3600:
-        return "%dm%02ds" % (s // 60, s % 60)
+        return ("%dm" + gap + "%02ds") % (s // 60, s % 60)
     if s < 86400:
-        return "%dh%02dm" % (s // 3600, s % 3600 // 60)
-    return "%dd%02dh" % (s // 86400, s % 86400 // 3600)
+        return ("%dh" + gap + "%02dm") % (s // 3600, s % 3600 // 60)
+    return ("%dd %dh" if spaced else "%dd%02dh") % (s // 86400, s % 86400 // 3600)
 
 
 def _queue_order(t):

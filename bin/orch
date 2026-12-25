@@ -778,6 +778,28 @@ def read_records(path, limit=None):
     return records
 
 
+def timed_runs(task, timestamp):
+    preserve_runs(task)
+    for run in task["runs"]:
+        start, end = run.get("started"), run.get("finished")
+        if start is None or (end is None and task["status"] != "running"):
+            continue
+        yield run, max(0, (timestamp if end is None else end) - start)
+
+
+def fmt_time(seconds):
+    if seconds is None:
+        return "-"
+    s = int(seconds)
+    if s < 60:
+        return "%ds" % s
+    if s < 3600:
+        return "%dm %02ds" % (s // 60, s % 60)
+    if s < 86400:
+        return "%dh %02dm" % (s // 3600, s % 3600 // 60)
+    return "%dd %dh" % (s // 86400, s % 86400 // 3600)
+
+
 def stats_data(tasks, events, timestamp):
     keys = ("done", "failed", "review", "queued", "rework")
     lanes, durations = {}, {}
@@ -803,17 +825,10 @@ def stats_data(tasks, events, timestamp):
             bucket = int(t["finished"] // 3600) - first_hour
             if 0 <= bucket < 24:
                 per_hour[bucket] += 1
-        preserve_runs(t)
-        for run in t["runs"]:
-            if run.get("started") is None:
-                continue
+        for run, seconds in timed_runs(t, timestamp):
             name = normalize_agent(run.get("agent") or t["to"])
-            end = run.get("finished")
-            if end is None and t["status"] != "running":
-                continue
-            seconds = max(0, (timestamp if end is None else end) - run["started"])
             lane(name)["busy_seconds"] += seconds
-            if end is not None:
+            if run.get("finished") is not None:
                 durations[name].append(seconds)
     for e in events:
         if e.get("type") == "reject":
@@ -839,11 +854,11 @@ def cmd_stats(a):
         print(json.dumps(result, indent=2))
     else:
         print("%-10s %6s %6s %6s %6s %6s %10s %10s" % (
-            "LANE", "DONE", "FAILED", "REVIEW", "QUEUED", "REWORK", "AVG (s)", "BUSY (s)"))
+            "LANE", "DONE", "FAILED", "REVIEW", "QUEUED", "REWORK", "AVG", "AGENT TIME"))
         for name, row in list(result["lanes"].items()) + [("total", result["total"])]:
-            print("%-10s %6d %6d %6d %6d %6d %10s %10.1f" % (
+            print("%-10s %6d %6d %6d %6d %6d %10s %10s" % (
                 name, row["done"], row["failed"], row["review"], row["queued"], row["rework"],
-                "-" if row["avg_seconds"] is None else "%.1f" % row["avg_seconds"], row["busy_seconds"]))
+                fmt_time(row["avg_seconds"]), fmt_time(row["busy_seconds"])))
         print("Done per hour (oldest first): " + " ".join(map(str, result["per_hour"])))
 
 
@@ -1137,6 +1152,8 @@ def cmd_show(a):
     print("%s  [%s]  -> %s   (from %s, pri %s)" % (t["id"], t["status"], t["to"], t["from"], t.get("priority")))
     print("Title : " + t["title"])
     print("Effort: %s%s" % (t.get("effort") or "medium", ("  (model %s)" % t["model"]) if t.get("model") else ""))
+    times = [seconds for _, seconds in timed_runs(t, now())]
+    print("Time  : %s in %d %s" % (fmt_time(sum(times)), len(times), "run" if len(times) == 1 else "runs"))
     if t.get("cwd"):
         print("Cwd   : " + t["cwd"])
     if t.get("deps"):
@@ -1563,6 +1580,10 @@ def cmd_reset(a):
     if not a.yes:
         die("this archives the whole board; re-run with --yes")
     with locked():
+        running = [t["id"] for t in all_tasks() if t["status"] == "running"]
+        if running:
+            die("cannot reset while tasks are running (%s). Wait for them to finish or cancel them first." %
+                ", ".join(running))
         arch = ORCH_HOME / "archive" / time.strftime("%Y%m%d-%H%M%S")
         if arch.exists():
             die("an archive already exists for this second; try again")

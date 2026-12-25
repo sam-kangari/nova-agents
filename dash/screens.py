@@ -19,9 +19,10 @@ HELP = [
     ("n", "new task"),
     ("e", "edit the selected task"),
     ("+ -", "raise or lower its effort"),
-    ("a", "approve"),
-    ("R", "reject with a note"),
-    ("r", "requeue"),
+    ("a", "approve in review"),
+    ("r in review", "send back with a note"),
+    ("R", "send back with a note"),
+    ("r elsewhere", "queue again"),
     ("x", "cancel"),
     ("D", "remove (u undoes it)"),
     ("Screens", None),
@@ -136,7 +137,7 @@ def draw_models(app):
 
 
 def _seconds(value):
-    return data.duration(value) if isinstance(value, (int, float)) else "-"
+    return data.duration(value, spaced=True) if isinstance(value, (int, float)) else "-"
 
 
 def draw_stats(app):
@@ -147,19 +148,19 @@ def draw_stats(app):
     if not value:
         canvas.put(2, 1, ui.clip(ui.one_line(app.stats.get("error") or "no stats yet"), w - 2), "err")
     else:
-        columns = [("done", "DONE", 6), ("failed", "FAIL", 6), ("rework", "REDO", 6), ("avg_seconds", "AVG", 8)]
+        columns = [("done", "DONE", 6), ("failed", "FAIL", 6), ("rework", "REDO", 6), ("avg_seconds", "AVG", 9)]
         if w >= 60:
-            columns += [("review", "REVIEW", 8), ("queued", "QUEUED", 8), ("busy_seconds", "BUSY", 8)]
+            columns += [("review", "REVIEW", 8), ("queued", "QUEUED", 8), ("busy_seconds", "TIME", 9)]
         lanes = value.get("lanes") if isinstance(value.get("lanes"), dict) else {}
-        label = 11 if w >= 60 else 10
         longest = max((len(str(n)) for n in lanes), default=0) + 2
-        label = max(label, min(longest, w - sum(c[2] for c in columns)))
+        label = min(max(11, longest), w - sum(c[2] for c in columns))
         canvas.put(1, 1, "LANE", "dim")
         x = label
         for _, title, size in columns:
             canvas.put(1, x, title, "dim", size - 1)
             x += size
-        rows = list(lanes.items())[:max(0, h - 5)] + [("total", value.get("total") or {})]
+        total = value.get("total") or {}
+        rows = list(lanes.items())[:max(0, h - 5)] + [("total", total)]
         for y, (name, stats) in enumerate(rows, 2):
             stats = stats if isinstance(stats, dict) else {}
             canvas.put(y, 1, ui.clip(ui.one_line(name), label - 2), "title" if name == "total" else panels.who(name))
@@ -170,7 +171,8 @@ def draw_stats(app):
                 style = "err" if key == "failed" and raw else "warn" if key == "rework" and raw else 0
                 canvas.put(y, x, text, style, size - 1)
                 x += size
-        y = 2 + len(rows)
+        canvas.put(2 + len(rows), 1, "Total agent time  " + _seconds(total.get("busy_seconds")), "title", w - 2)
+        y = 3 + len(rows)
         hours = value.get("per_hour")
         if isinstance(hours, list) and y + 2 < h - 1:
             bins = [int(data.number(v)) for v in hours][-24:]

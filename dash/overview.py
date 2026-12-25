@@ -189,6 +189,9 @@ def draw(app):
     table_h = min(height - 6, max(4, min(len(current) + 1, height // 2))) if show_feed else height
     if current:
         table(app, y + 1, table_h, w, current)
+        hint = "Enter to read the result. Use a to approve or r to send back with a note."
+        if current[0]["status"] == "review" and len(current) < table_h and len(hint) <= w - 2:
+            canvas.put(y + 1 + len(current), 1, hint, "dim")
     elif height > 0:
         canvas.put(y + 1, 1, "No tasks here. 1-5 switches groups, n adds a task.", "dim", w - 2)
     if show_feed:
@@ -197,10 +200,10 @@ def draw(app):
         panels.feed(app, top, 0, low, split)
         if split != w:
             panels.detail(app, top, split, low, w - split, app.selected())
-    panels.footer(app,
-                  " 1-5 groups  ↑↓ task  Enter inspect  n new  e edit  a approve  R reject  b board  c cards  M models  s stats  S settings  ? keys  q quit",
-                  " 1-5  ↑↓  Enter  n new  e edit  a approve  b board  c cards  M models  S settings  ? keys  q quit",
-                  " 1-5  ↑↓  Enter  n new  e edit  a approve  b board  S settings  ? keys  q quit",
-                  " n new  e edit  a ok  b board  S settings  ? keys  q quit",
-                  " n new  S settings  ? keys  q quit",
-                  " S settings  ? keys  q quit")
+    panels.task_footer(app,
+                       " 1-5 groups  ↑↓ task  Enter inspect  n new  e edit  b board  c cards  M models  s stats  S settings  ? keys  q quit",
+                       " 1-5  ↑↓  Enter  n new  e edit  b board  c cards  M models  S settings  ? keys  q quit",
+                       " 1-5  ↑↓  Enter  n new  e edit  b board  S settings  ? keys  q quit",
+                       " n new  e edit  b board  S settings  ? keys  q quit",
+                       " n new  S settings  ? keys  q quit",
+                       " S settings  ? keys  q quit")

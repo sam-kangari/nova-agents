@@ -59,6 +59,18 @@ button, input, textarea, select { font: inherit; color: inherit; }
   color: var(--text-2);
 }
 
+/* key cap: quiet, and in the colour of whatever it sits on */
+.key {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+  border-radius: 4px;
+  font: 600 var(--fs-xs) / 16px var(--font);
+  text-align: center;
+  white-space: nowrap;
+}
+
 .link {
   padding: 0;
   border: 0;

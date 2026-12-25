@@ -5,9 +5,10 @@ import type { Screen } from "../context.ts";
 import { needsYou } from "../lib/tasks.ts";
 import { errorText } from "./hooks.ts";
 import type { Theme } from "./hooks.ts";
-import { Brand, Icon } from "./icons.tsx";
+import { Brand, Icon, KeyCap } from "./icons.tsx";
 import type { IconName } from "./icons.tsx";
 import { useOverlays } from "./overlays.tsx";
+import { showShortcuts } from "./shortcuts.tsx";
 
 const NAV: { id: Screen; label: string; icon: IconName; key: string }[] = [
   { id: "team", label: "Team", icon: "team", key: "1" },
@@ -41,10 +42,15 @@ export function Rail() {
           </button>
         ))}
       </nav>
-      <button type="button" className="btn primary new-task" data-key="new" title="New task (N)" onClick={shell.newTask}>
-        <Icon name="plus" /><span>New task</span>
+      <button type="button" className="btn primary new-task" data-key="new" title="New task (N)" aria-keyshortcuts="n"
+        onClick={shell.newTask}>
+        <Icon name="plus" /><span>New task</span><KeyCap>N</KeyCap>
       </button>
       <div className="grow" />
+      <button type="button" className="btn quiet shortcuts-open" data-key="shortcuts" aria-label="Keyboard shortcuts"
+        title="Keyboard shortcuts (?)" aria-keyshortcuts="?" onClick={showShortcuts}>
+        <span>Shortcuts</span><KeyCap>?</KeyCap>
+      </button>
       <TeamControl />
       <div className="seg theme-full" role="group" aria-label="Theme">
         {THEMES.map((t) => (

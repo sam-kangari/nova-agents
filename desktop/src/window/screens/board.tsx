@@ -3,18 +3,22 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { DragEvent, KeyboardEvent } from "react";
 import type { Effort, Task } from "../../shared/types.ts";
 import { useActions } from "../actions.tsx";
-import { focusKey } from "../components/focus.ts";
+import { TimeSpent } from "../components/agent-time.tsx";
+import { focusKey, focusLost } from "../components/focus.ts";
 import { useNow } from "../components/hooks.ts";
 import { Bars, Brand, Icon, Mark, Pill, Who } from "../components/icons.tsx";
 import { useOverlays } from "../components/overlays.tsx";
 import type { MenuItem } from "../components/overlays.tsx";
+import { useTaskLock } from "../components/task-lock.ts";
 import { useShell } from "../context.ts";
 import { agentName } from "../lib/agents.ts";
 import { ago, capital, plural, since } from "../lib/format.ts";
 import { placeForDrop, placeForStep, placeForTop, queued } from "../lib/queue.ts";
 import { stuckReason } from "../lib/result.ts";
+import { actionKey } from "../lib/shortcuts.ts";
 import { inStage, matches, STAGES, STATUS_WORDS, waitingOn } from "../lib/tasks.ts";
 import type { Stage } from "../lib/tasks.ts";
+import { duration } from "../lib/time.ts";
 
 export interface BoardView {
   search: string;
@@ -41,6 +45,7 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
   const { snapshot, canWrite } = shell;
   const actions = useActions();
   const { menu } = useOverlays();
+  const taskLock = useTaskLock();
   const dragged = useRef<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const empty = !snapshot.tasks.length;
@@ -114,8 +119,33 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
     menu({ items, x, y, returnKey, label: `Actions for ${task.id}`, agents: snapshot.agents });
   }
 
+  /** A card that was acted on leaves its column: go to its neighbour, or the column's name. */
+  function leaveAfter(card: HTMLElement, done: Promise<boolean>) {
+    const column = card.closest<HTMLElement>(".column")!;
+    const cards = [...column.querySelectorAll<HTMLElement>(".card-open")];
+    const at = cards.indexOf(card);
+    const next = (cards[at + 1] ?? cards[at - 1])?.dataset.key;
+    void done.then((ok) => {
+      if (!ok || (document.activeElement !== card && !focusLost())) return;
+      if (!focusKey(next)) document.getElementById(`col-${column.dataset.col}`)?.focus();
+    });
+  }
+
+  /** `a` and `r` on a card, off when the same buttons in the panel would be. */
+  function cardAction(card: HTMLElement, task: Task, key: "a" | "r") {
+    if (!canWrite || taskLock.isLocked(task.id)) return;
+    if (task.status === "review" && key === "a") leaveAfter(card, actions.approve(task));
+    else if (task.status === "review") shell.openTask(task.id, { tab: "result", mode: "sendBack" });
+    else if ((task.status === "blocked" || task.status === "failed") && key === "r") leaveAfter(card, actions.requeue(task));
+  }
+
   function cardKeys(event: KeyboardEvent<HTMLButtonElement>, task: Task) {
     const card = event.currentTarget;
+    const key = actionKey(event.nativeEvent);
+    if (key) {
+      event.preventDefault();
+      return cardAction(card, task, key);
+    }
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       event.preventDefault();
       const box = card.getBoundingClientRect();
@@ -252,7 +282,12 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
       <div className="toolbar drag">
         <div>
           <h1>Board</h1>
-          <p className="muted">{empty ? "No tasks yet." : `${plural(snapshot.tasks.length, "task")} in ${snapshot.project.name}`}</p>
+          <p className="muted">
+            {empty ? "No tasks yet." : `${plural(snapshot.tasks.length, "task")} in ${snapshot.project.name}`}
+            <TimeSpent tasks={snapshot.tasks}>
+              {({ seconds, runs }) => runs > 0 && <span className="time"> · {duration(seconds)} agent time</span>}
+            </TimeSpent>
+          </p>
         </div>
         <span className="grow" />
         <div className="search">
@@ -314,7 +349,8 @@ function Card(props: CardProps) {
         props.onMenu(e.clientX, e.clientY, `card-${task.id}`);
       }}>
       <button type="button" className="card-open" data-key={`card-${task.id}`} onClick={props.onOpen} onKeyDown={props.onKeys}
-        aria-describedby={draggable ? "board-help" : undefined}>
+        aria-describedby={draggable ? "board-help" : undefined}
+        aria-keyshortcuts={task.status === "review" ? "a r" : stuck ? "r" : undefined}>
         <span className="card-top">
           <span className="card-id">{task.status === "queued" ? `${props.position}. ${task.id}` : task.id}</span>
           {(stuck || task.status === "cancelled") && <Pill status={task.status} />}
