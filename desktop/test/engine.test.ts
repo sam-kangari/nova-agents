@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Engine } from "../src/core/engine.ts";
+import { CODE_BAD_INPUT, CODE_NOT_RUN } from "../src/shared/types.ts";
+import type { Result, Snapshot } from "../src/shared/types.ts";
+import { alive, script, temporary, waitFor, workspace } from "../testing/workspace.ts";
+
+const ok = (result: Result) => {
+  assert.ok(result.ok, result.ok ? "" : result.message);
+  return result.stdout.trim();
+};
+
+const refused = (result: Result, code = CODE_BAD_INPUT) => {
+  assert.equal(result.ok, false);
+  assert.ok(!result.ok && result.code === code && result.message, JSON.stringify(result));
+};
+
+test("titles and notes that look like options stay text", async (t) => {
+  const ws = workspace(t);
+  for (const title of ["--help", "-x", "--to=gemini", "--", "- a list item", "a 'quoted' $(id) title"]) {
+    const id = ok(await ws.engine.add({ title, to: "codex", accept: "--force", cwd: "-dir" }));
+    const task = await ws.task(id);
+    assert.equal(task.title, title);
+    assert.equal(task.to, "codex");
+    assert.equal(task.accept, "--force");
+    assert.equal(task.cwd, "-dir");
+  }
+  ok(await ws.engine.edit("T-0001", { title: "--body=-", accept: "" }));
+  assert.equal((await ws.task("T-0001")).title, "--body=-");
+  assert.equal((await ws.task("T-0001")).accept, "");
+
+  ok(await ws.engine.sendBack("T-0001", "--effort=high"));
+  ok(await ws.engine.approve("T-0002", "-n"));
+  ok(await ws.engine.cancel("T-0003", "--yes"));
+  assert.equal((await ws.task("T-0001")).notes.at(-1)?.text, "CHANGES REQUESTED: --effort=high");
+  assert.equal((await ws.task("T-0001")).effort, "medium");
+  assert.equal((await ws.task("T-0002")).notes.at(-1)?.text, "APPROVED: -n");
+  assert.equal((await ws.task("T-0003")).result, "--yes");
+});
+
+test("the body goes through stdin", async (t) => {
+  const ws = workspace(t);
+  const seen = join(ws.root, "args");
+  const body = `--title=other\n-\n$(touch nothing) \`x\` "y"\ncaf\u00e9 \u6f22\u5b57\n${"long ".repeat(60000)}`;
+  const id = ok(await ws.engine.add({ title: "With body", to: "codex", body }));
+  assert.equal((await ws.task(id)).body, body);
+  ok(await ws.engine.edit(id, { body: "-" }));
+  assert.equal((await ws.task(id)).body, "-");
+  ok(await ws.engine.edit(id, { body: "" }));
+  assert.equal((await ws.task(id)).body, "");
+
+  script(join(ws.home, "bin/orch"), `printf '%s\\n' "$@" > '${seen}'; cat > '${seen}.stdin'`);
+  ok(await ws.engine.add({ title: "T", to: "codex", body }));
+  assert.ok(!readFileSync(seen, "utf8").includes("long long"));
+  assert.equal(readFileSync(`${seen}.stdin`, "utf8"), body);
+});
+
+test("sendBack needs a note and bad values never reach the engine", async (t) => {
+  const ws = workspace(t);
+  const id = ok(await ws.engine.add({ title: "One", to: "codex" }));
+  const before = await ws.task(id);
+  const log = join(ws.home, "state/events.jsonl");
+  const events = readFileSync(log, "utf8");
+
+  for (const result of [
+    await ws.engine.sendBack(id, ""),
+    await ws.engine.sendBack(id, "  \n "),
+    await ws.engine.sendBack(id, undefined as unknown as string),
+    await ws.engine.approve("--note=x"),
+    await ws.engine.approve("T-1; rm -rf /"),
+    await ws.engine.remove("--force"),
+    await ws.engine.add({ title: " ", to: "codex" }),
+    await ws.engine.add({ title: "x", to: "--from=architect" }),
+    await ws.engine.add({ title: "x", to: "codex", files: ["a,b"] }),
+    await ws.engine.add({ title: "x", to: "codex", deps: ["--x"] }),
+    await ws.engine.add({ title: "nul\0", to: "codex" }),
+    await ws.engine.setModel("codex", "high", { model: "--reset" }),
+    await ws.engine.setModel("--json", "high", { reset: true }),
+    await ws.engine.setConfig("worker.poll", "--reset" as unknown as number),
+    await ws.engine.setArchitect({ provider: "--reset" as unknown as "codex" }),
+  ]) {
+    refused(result);
+  }
+  assert.deepEqual(await ws.task(id), before);
+  assert.equal(readFileSync(log, "utf8"), events);
+});
+
+test("every action changes the board", async (t) => {
+  const ws = workspace(t);
+  const first = ok(await ws.engine.add({ title: "First", to: "codex", priority: 1, effort: "low" }));
+  const second = ok(await ws.engine.add({ title: "Second", to: "any", deps: [first], files: ["src/a", "src/b c"] }));
+  assert.deepEqual((await ws.task(second)).files, ["src/a", "src/b c"]);
+
+  ok(await ws.engine.requeue(first, { to: "gemini", effort: "high", model: "some-model" }));
+  let task = await ws.task(first);
+  assert.deepEqual([task.to, task.effort, task.model_override], ["gemini", "high", "some-model"]);
+  ok(await ws.engine.requeue(first, { model: "" }));
+  assert.equal((await ws.task(first)).model_override, null);
+  ok(await ws.engine.approve(first));
+  assert.equal((await ws.task(first)).status, "done");
+
+  ok(await ws.engine.remove(second));
+  refused(await ws.engine.approve(second), 1);
+  ok(await ws.engine.restore(second));
+  ok(await ws.engine.cancel(second));
+  assert.equal((await ws.task(second)).status, "cancelled");
+
+  ok(await ws.engine.setModel("codex", "high", { model: "model-a", effort: "xhigh" }));
+  ok(await ws.engine.setModel("codex", "low", { model: "model-b" }));
+  ok(await ws.engine.setModel("codex", "low", { reset: true }));
+  ok(await ws.engine.setAgentEnabled("sonnet", true));
+  ok(await ws.engine.setConfig("dashboard.motion", false));
+  ok(await ws.engine.setConfig("worker.timeout_min", 10));
+  ok(await ws.engine.setConfig("worker.poll", null));
+  ok(await ws.engine.setArchitect({ provider: "codex", model: "model-c", effort: "high" }));
+
+  const board = JSON.parse(await ws.run("snapshot", "--json")) as Snapshot;
+  const codex = board.agents.find((agent) => agent.id === "codex")!;
+  assert.deepEqual(codex.models.high, { model: "model-a", effort: "xhigh", source: "settings" });
+  assert.equal(codex.models.low.source, "config");
+  assert.equal(board.agents.find((agent) => agent.id === "sonnet")?.enabled, true);
+  assert.equal(board.config["dashboard.motion"].value, false);
+  assert.equal(board.config["worker.timeout_min"].value, 10);
+  assert.equal(board.config["worker.poll"].source, "config");
+  assert.deepEqual([board.architect.provider, board.architect.model], ["codex", "model-c"]);
+  assert.ok(board.events.every((event) => event.from === "user"));
+
+  ok(await ws.engine.setArchitect({ reset: true }));
+  assert.equal(JSON.parse(await ws.run("architect", "--json")).model, null);
+});
+
+test("inherited engine variables are removed", async (t) => {
+  const ws = workspace(t);
+  const engine = new Engine({
+    home: ws.home,
+    env: { ...ws.env, LANG: "", ORCH_HOME: "/elsewhere", ORCH_AGENT: "codex", ORCH_PROJECT_ROOT: "/elsewhere" },
+    path: "/usr/bin:/bin",
+  });
+  script(join(ws.home, "bin/orch"), "env");
+  const env = ok(await engine.run([])).split("\n");
+  assert.deepEqual(env.filter((line) => line.startsWith("ORCH_")).sort(), ["ORCH_AGENT=user", `ORCH_HOME=${ws.home}`]);
+  assert.ok(env.includes("PATH=/usr/bin:/bin"));
+  assert.ok(env.includes("LANG=en_US.UTF-8"));
+});
+
+test("a hanging call ends on time, together with what it started", async (t) => {
+  const ws = workspace(t);
+  const pidFile = join(ws.root, "child");
+  script(join(ws.home, "bin/orch"), `sleep 30 & echo $! > '${pidFile}'; wait`);
+  const started = Date.now();
+  refused(await ws.engine.run(["list"], { timeoutMs: 1500 }), CODE_NOT_RUN);
+  assert.ok(Date.now() - started < 8000);
+  const child = Number(readFileSync(pidFile, "utf8"));
+  await waitFor(() => !alive(child), "the left-over child to end");
+});
+
+test("a left-over child holding stdout does not delay a finished call", async (t) => {
+  const ws = workspace(t);
+  const pidFile = join(ws.root, "child");
+  script(join(ws.home, "bin/orch"), `sleep 30 & echo $! > '${pidFile}'; echo done`);
+  const started = Date.now();
+  assert.equal(ok(await ws.engine.run([], { timeoutMs: 20000 })), "done");
+  assert.ok(Date.now() - started < 8000);
+  const child = Number(readFileSync(pidFile, "utf8"));
+  await waitFor(() => !alive(child), "the left-over child to end");
+});
+
+test("errors are reported, not thrown", async (t) => {
+  const { root } = temporary(t);
+  refused(await new Engine({ home: join(root, "missing") }).run(["list"]), CODE_NOT_RUN);
+  assert.equal(existsSync(join(root, "missing")), false);
+});
