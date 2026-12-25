@@ -990,6 +990,16 @@ class OrchTests(unittest.TestCase):
                 self.cli(*args, code=1)
                 self.assertEqual(snap, self.snapshot(), (status, args))
 
+    def test_if_status_changes_nothing_when_the_task_moved_on(self):
+        tid = self.add()
+        for args in (("approve", tid), ("reject", tid, "--note", "fix"), ("requeue", tid), ("cancel", tid)):
+            before = self.snapshot()
+            result = self.cli(*args, "--if-status", "review", code=1)
+            self.assertIn("%s is now queued" % tid, result.stderr)
+            self.assertEqual(before, self.snapshot(), args)
+        self.cli("cancel", tid, "--if-status", "queued")
+        self.assertEqual(self.task(tid)["status"], "cancelled")
+
 
 if __name__ == "__main__":
     unittest.main()

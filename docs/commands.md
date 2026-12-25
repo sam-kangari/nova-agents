@@ -136,17 +136,19 @@ Block until all given task IDs (or all `queued`/`running` tasks if none are list
 
 ### Review, rework, cancellation, and trash
 
-#### `orch approve ID [--note TEXT] [--from AGENT]`
+#### `orch approve ID [--note TEXT] [--if-status STATUS] [--from AGENT]`
 Mark a task `done` and record an optional approval note.
 
-#### `orch reject ID --note TEXT [--to AGENT] [--effort low|medium|high] [--model M] [--from AGENT]`
+#### `orch reject ID --note TEXT [--to AGENT] [--effort low|medium|high] [--model M] [--if-status STATUS] [--from AGENT]`
 Return a task to `queued` with rework notes, clear any saved `order`, and emit a `reject` event. Optionally reassign `--to`, change `--effort`, or set a `--model` override.
 
-#### `orch requeue ID [--to AGENT] [--effort low|medium|high] [--model M] [--from AGENT]`
+#### `orch requeue ID [--to AGENT] [--effort low|medium|high] [--model M] [--if-status STATUS] [--from AGENT]`
 Return a task to `queued` (for example after `blocked`, `failed`, or worker shutdown) and clear any saved `order`. Optionally update `--to`, `--effort`, or `--model`.
 
-#### `orch cancel ID [--reason TEXT] [--from AGENT]`
+#### `orch cancel ID [--reason TEXT] [--if-status STATUS] [--from AGENT]`
 Mark a task `cancelled`. If the task is `running`, the worker checks status every 5 seconds, kills the running subprocess tree, and returns to idle polling without submitting.
+
+`--if-status STATUS` on `approve`, `reject`, `requeue` and `cancel` changes nothing unless the task still has that status.
 
 #### `orch rm ID [--force]`
 Move a task JSON and its logs from `state/` to `state/trash/`.
@@ -272,7 +274,7 @@ Clear the `$ORCH_HOME/settings.json` override for that lane and effort tier so i
 - `--owner`: lock owner recorded in `state/team.json` (`app` or `headless`, default `headless`).
 - `--run ID`: run identifier (default: generated UUID hex).
 - `--stdin-guard`: stop cleanly when stdin reaches EOF.
-- `--skip-claude`: never start a worker for an agent whose type is `claude` or whose program name is `claude`, including agents enabled while the team is running (`any` tasks go to the other enabled workers).
+- `--skip-claude`: never start a worker for an agent whose type is `claude` or whose command contains the program `claude`, including agents enabled or changed while the team is running (`any` tasks go to the other enabled workers).
 - Acquires the team lock with its own PID (exits `6` if another live run holds it). If a stale previous run existed in `state/team.json`, terminates any leftover worker process groups from that run before spawning new ones.
 - Starts `bin/worker <id> <run>` in its own session (`start_new_session=True`) for each enabled agent from `orch agent --json`.
 - Polls every second: reloads agents when `settings.json` or `config.sh` changes, starts newly enabled workers, and restarts exited workers with exponential backoff (`1` s, `2` s, `4` s, ... up to `30` s; resets to `1` s after `60` s of running). Disabling an agent does not stop its worker from `bin/team` (the worker detects `settings.json` changes itself).

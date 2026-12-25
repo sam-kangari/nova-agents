@@ -549,6 +549,24 @@ sys.exit(code)
         self.assertEqual(self.status(ws, sonnet_task), "queued")
         self.assertFalse(any(r.get("cli") == "claude" for r in self.read_records(ws)))
 
+    def test_skip_claude_holds_when_a_running_agent_is_changed(self):
+        ws = self.workspace()
+        for name in ("codex", "gemini"):
+            self.run_orch(ws, "agent", "disable", name)
+        fake = ws["fake_bin"] / "claude"
+        self.run_orch(ws, "agent", "add", "c1", "--type", "custom", "--command", "true")
+        proc = self.start(ws, "--skip-claude")
+        self.assertTrue(wait_until(lambda: any(e.get("agent") == "c1" and e["type"] == "worker_started"
+                                              for e in self.events(ws))))
+        for command in ("%s -p" % fake, "env '%s' -p" % fake):
+            self.run_orch(ws, "agent", "set", "c1", "--command", command)
+            tid = self.run_orch(ws, "add", "--to", "c1", "--title", "Hidden work").stdout.strip()
+            time.sleep(3)
+            self.assertEqual(self.status(ws, tid), "queued")
+        proc.terminate()
+        self.assert_stopped(ws, proc)
+        self.assertFalse(any(r.get("cli") == "claude" for r in self.read_records(ws)))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,10 @@ class Team:
         self.args = args
         self.run = args.run or uuid.uuid4().hex
         self.env = dict(os.environ, ORCH_HOME=str(HERE), ORCH_AGENT="architect")
+        # Workers check this too: an agent can be changed while its worker runs.
+        self.env.pop("ORCH_SKIP_CLAUDE", None)
+        if getattr(args, "skip_claude", False):
+            self.env["ORCH_SKIP_CLAUDE"] = "1"
         self.workers = {}
         self.streams = {}
         self.poller = select.poll()
@@ -228,11 +232,9 @@ class Team:
             return False
         if agent.get("type") == "claude":
             return True
-        program = agent.get("bin") if isinstance(agent.get("bin"), str) else ""
-        if not program and isinstance(agent.get("command"), str):
-            parts = agent["command"].split()
-            program = parts[0] if parts else ""
-        return Path(program).name == "claude"
+        # Any word counts, so that "env claude -p" is found as well.
+        words = " ".join(v for v in (agent.get("bin"), agent.get("command")) if isinstance(v, str))
+        return any(Path(word.strip("'\"")).name == "claude" for word in words.split())
 
     def tick(self):
         try:

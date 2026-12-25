@@ -54,6 +54,21 @@ MODELS_BANNER=""
 POLL_SEC="${ORCH_POLL:-4}"
 TIMEOUT_MIN="${ORCH_TASK_TIMEOUT_MIN:-45}"
 
+# The app starts no Claude workers. An agent can turn into one while this runs.
+claude_refused() {
+  [ "${ORCH_SKIP_CLAUDE:-}" = "1" ] || return 1
+  [ "$AGENT_TYPE" = "claude" ] && return 0
+  local word words
+  IFS=$' \t' read -r -a words <<EOF
+$BIN $CMD_STR
+EOF
+  for word in ${words[@]+"${words[@]}"}; do
+    word="${word//[\"\']/}"
+    [ "${word##*/}" = "claude" ] && return 0
+  done
+  return 1
+}
+
 refresh_agent() {
   local raw parsed id kind role enabled cmd bin
   raw="$("$ORCH" agent show "$AGENT" --json 2>/dev/null)" || return 1
@@ -94,6 +109,7 @@ EOF
   AGENT_ENABLED="${enabled:-0}"
   CMD_STR="$cmd"
   BIN="$bin"
+  if claude_refused; then AGENT_ENABLED=0; fi
   return 0
 }
 
@@ -475,6 +491,11 @@ EOF
   [ -n "$TID" ] || { nap "$POLL_SEC"; continue; }
   CURRENT="$TID"
   CLAIMING=0
+  if claude_refused; then
+    "$ORCH" requeue "$TID" --from "$AGENT" >/dev/null 2>&1
+    CURRENT=""
+    continue
+  fi
   [ -n "$MODEL" ] || MODEL="$DEFAULT_MODEL"
   [ -n "$RUN_EFFORT" ] || RUN_EFFORT="${EFFORT:-medium}"
 

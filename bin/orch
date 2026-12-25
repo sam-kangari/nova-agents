@@ -1210,9 +1210,16 @@ def cmd_claim(a):
         print(t["id"])
 
 
-def _finish(tid, status, result, who, etype):
+def check_status(t, expected):
+    """Refuses to act on a task that moved on since the caller looked at it."""
+    if expected and t["status"] != expected:
+        die("%s is now %s, so nothing was changed." % (t["id"], t["status"]))
+
+
+def _finish(tid, status, result, who, etype, expected=None):
     with locked():
         t = load_task(tid)
+        check_status(t, expected)
         if etype in ("submit", "fail", "block"):
             require_running(t)
         finish_run(t, status)
@@ -1263,6 +1270,7 @@ def cmd_block(a):
 def cmd_approve(a):
     with locked():
         t = load_task(a.id)
+        check_status(t, a.if_status)
         finish_run(t, "done")
         t["status"] = "done"
         t["finished"] = now()
@@ -1276,6 +1284,7 @@ def cmd_approve(a):
 def cmd_reject(a):
     with locked():
         t = load_task(a.id)
+        check_status(t, a.if_status)
         finish_run(t, "requeued")
         t["status"] = "queued"
         t["started"] = None
@@ -1296,6 +1305,7 @@ def cmd_reject(a):
 def cmd_requeue(a):
     with locked():
         t = load_task(a.id)
+        check_status(t, a.if_status)
         finish_run(t, "requeued")
         t["status"] = "queued"
         t["started"] = None
@@ -1313,7 +1323,7 @@ def cmd_requeue(a):
 
 
 def cmd_cancel(a):
-    _finish(a.id, "cancelled", a.reason or "", a.frm or me(), "cancel")
+    _finish(a.id, "cancelled", a.reason or "", a.frm or me(), "cancel", a.if_status)
     print("%s -> cancelled" % a.id.upper())
 
 
@@ -1626,6 +1636,10 @@ def main():
     def task(s):
         s.add_argument("id", type=task_id)
 
+    def if_status(s):
+        s.add_argument("--if-status", choices=STATUSES, metavar="STATUS",
+                       help="change nothing unless the task still has this status")
+
     def json_flag(s):
         s.add_argument("--json", action="store_true", help="print JSON")
 
@@ -1671,16 +1685,16 @@ def main():
     s = command("block", cmd_block, "stop a running task with a blocking reason")
     task(s); identity(s); s.add_argument("--reason", required=True)
     s = command("approve", cmd_approve, "approve a task and mark it done")
-    task(s); identity(s); s.add_argument("--note")
+    task(s); identity(s); if_status(s); s.add_argument("--note")
     for name, fn, help in (("reject", cmd_reject, "request changes and queue a task again"),
                            ("requeue", cmd_requeue, "queue a task again, optionally changing its lane or model")):
-        s = command(name, fn, help); task(s); identity(s)
+        s = command(name, fn, help); task(s); identity(s); if_status(s)
         s.add_argument("--to", type=normalize_agent)
         s.add_argument("--effort", choices=EFFORTS); s.add_argument("--model")
         if name == "reject":
             s.add_argument("--note", required=True)
     s = command("cancel", cmd_cancel, "cancel a task, including a running task")
-    task(s); identity(s); s.add_argument("--reason")
+    task(s); identity(s); if_status(s); s.add_argument("--reason")
     s = command("note", cmd_note, "append a note to a task")
     task(s); identity(s); s.add_argument("text")
     s = command("rm", cmd_rm, "move a task and its logs to trash")
