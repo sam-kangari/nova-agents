@@ -7,3 +7,4 @@ archive/
 plans/*
 !plans/.gitkeep
 _drafts/
+tools/windows-test/probe-result.json
