@@ -88,7 +88,7 @@ Create a new `queued` task and print its generated `T-XXXX` ID.
 - `--body-file PATH`: read body from a file.
 - `--deps ID,...`: comma-separated task IDs that must reach `done` before this task can be claimed.
 - `--files PATH,...`: comma-separated file paths or globs owned by this task.
-- `--cwd DIR`: subdirectory relative to `ORCH_PROJECT_ROOT` where the worker runs.
+- `--cwd DIR`: subdirectory relative to `ORCH_PROJECT_ROOT` where the worker runs. A folder outside the project, also through a link, blocks the task.
 - `--accept TEXT`: acceptance criteria and verification commands.
 - `--priority 1|2|3`: `1` high, `2` normal (default), `3` low.
 - `--effort low|medium|high`: task effort tier (default `medium`).

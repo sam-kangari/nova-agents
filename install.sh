@@ -103,7 +103,7 @@ esac
 ARCH_PROVIDER="${ORCH_ARCHITECT:-claude}"
 if command -v python3 >/dev/null 2>&1; then
   "$HERE/bin/orch" init >/dev/null 2>&1 || true
-  DETECTED="$("$HERE/bin/orch" architect --json 2>/dev/null | python3 -c '
+  DETECTED="$("$HERE/bin/orch" architect --json 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     print(json.load(sys.stdin).get("provider") or "")
@@ -143,7 +143,7 @@ if command -v python3 >/dev/null 2>&1; then
     ENABLED_AGENTS="${ENABLED_AGENTS:+$ENABLED_AGENTS }$aid"
     add_req "$abin"
   done <<EOF
-$("$HERE/bin/orch" agent --json 2>/dev/null | python3 -c '
+$("$HERE/bin/orch" agent --json 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     rows = json.load(sys.stdin)

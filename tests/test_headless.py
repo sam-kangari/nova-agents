@@ -19,7 +19,7 @@ class HeadlessTests(LauncherWorkspaceMixin, unittest.TestCase):
     def workspace(self):
         ws = self.make_workspace(fake_bins=("codex", "agy", "claude"))
         # An explicit tool directory proves no installed tmux can be invoked.
-        for name in ("bash", "dirname", "clear", "mkdir", "date", "cksum", "sleep",
+        for name in ("bash", "env", "dirname", "clear", "mkdir", "date", "cksum", "sleep",
                      "pgrep", "tail", "head", "grep", "cut", "rm", "cat", "tr"):
             (ws["fake_bin"] / name).symlink_to(shutil.which(name))
         (ws["fake_bin"] / "python3").symlink_to(sys.executable)
@@ -563,6 +563,50 @@ sys.exit(code)
             tid = self.run_orch(ws, "add", "--to", "c1", "--title", "Hidden work").stdout.strip()
             time.sleep(3)
             self.assertEqual(self.status(ws, tid), "queued")
+        proc.terminate()
+        self.assert_stopped(ws, proc)
+        self.assertFalse(any(r.get("cli") == "claude" for r in self.read_records(ws)))
+
+    def test_a_task_stays_in_the_project_and_runs_no_project_python(self):
+        ws = self.workspace()
+        outside = ws["root"] / "outside"
+        outside.mkdir()
+        (ws["proj"] / "link").symlink_to(outside)
+        (ws["proj"] / "inside").mkdir()
+        mark = ws["root"] / "project-code-ran"
+        for folder in (ws["proj"], ws["proj"] / "inside"):
+            for name in ("json", "pathlib"):
+                (folder / (name + ".py")).write_text("open(%r, 'w').close()\n" % str(mark))
+        victim = outside / "victim.txt"
+        victim.write_text("keep me")
+
+        def add(cwd):
+            return self.run_orch(ws, "add", "--to", "codex", "--title", "Work", "--cwd", cwd).stdout.strip()
+
+        away, linked, good = add("../outside"), add("link"), add("inside")
+        logs = ws["kit"] / "state" / "logs"
+        for suffix in (".log", ".log.clean", ".prompt.md", ".result.md"):
+            (logs / (good + suffix)).symlink_to(victim)
+
+        proc = self.start(ws)
+        self.assertTrue(wait_until(lambda: self.status(ws, good) == "review", timeout=20))
+        proc.terminate()
+        self.assert_stopped(ws, proc)
+        for tid in (away, linked):
+            task = json.loads(self.run_orch(ws, "show", tid, "--json").stdout)
+            self.assertEqual(task["status"], "blocked")
+            self.assertIn("outside the project", task["notes"][-1]["text"])
+        self.assertEqual(victim.read_text(), "keep me")
+        self.assertFalse(mark.exists())
+        self.assertEqual(sum(r.get("cli") == "codex" for r in self.read_records(ws)), 1)
+
+    def test_skip_claude_holds_when_the_model_names_the_program(self):
+        ws = self.workspace()
+        self.run_orch(ws, "agent", "disable", "codex")
+        self.run_orch(ws, "agent", "add", "c1", "--type", "custom", "--command", "env {model} -p", "--model", "claude")
+        tid = self.run_orch(ws, "add", "--to", "c1", "--title", "Hidden work").stdout.strip()
+        proc = self.start(ws, "--skip-claude")
+        self.assertTrue(wait_until(lambda: self.status(ws, tid) == "failed", timeout=20))
         proc.terminate()
         self.assert_stopped(ws, proc)
         self.assertFalse(any(r.get("cli") == "claude" for r in self.read_records(ws)))

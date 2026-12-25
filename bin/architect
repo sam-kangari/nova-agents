@@ -47,7 +47,7 @@ if [ "${ORCH_FRONTEND:-tmux}" != app ]; then
 fi
 
 # Read provider, model, and effort from orch in one call.
-ARCH_INFO="$("$ORCH" architect --json 2>/dev/null | python3 -c '
+ARCH_INFO="$("$ORCH" architect --json 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)

@@ -42,7 +42,7 @@ ORCH="$HERE/bin/orch"
 read_team() {
   local info
   info="$("$ORCH" team --json)" || return $?
-  eval "$(printf '%s' "$info" | python3 -c '
+  eval "$(printf '%s' "$info" | python3 -I -c '
 import json, shlex, sys
 d = json.load(sys.stdin)
 for key in ("owner", "run", "live"):
@@ -93,7 +93,7 @@ kill_windows() {
 
 # worker_pattern [run]: ERE matching this install's registered worker ids only.
 worker_pattern() {
-  "$ORCH" agent --json 2>/dev/null | python3 -c '
+  "$ORCH" agent --json 2>/dev/null | python3 -I -c '
 import json, re, sys
 here, run_id = sys.argv[1], sys.argv[2]
 try:
@@ -241,7 +241,7 @@ MAIN="$(team_windows | tail -n 1)"
 if [ -n "$MAIN" ] && [ -z "$RESTART" ]; then
   RUNNING_ARCH="$(tmux show-window-options -t "$MAIN" -v @orch_architect 2>/dev/null || true)"
   if [ -z "$RUNNING_ARCH" ]; then
-    RUNNING_ARCH="$(python3 -c '
+    RUNNING_ARCH="$(python3 -I -c '
 import json, sys
 try:
     print(json.load(open(sys.argv[1])).get("provider") or "")
@@ -296,7 +296,7 @@ if [ -z "$SESS" ]; then
 fi
 
 "$ORCH" init >/dev/null
-ARCH_PROVIDER="$("$ORCH" architect --json 2>/dev/null | python3 -c '
+ARCH_PROVIDER="$("$ORCH" architect --json 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     print(json.load(sys.stdin).get("provider") or "claude")
@@ -341,7 +341,7 @@ while IFS='|' read -r aid arole; do
   AGENT_IDS+=("$aid")
   AGENT_ROLES+=("${arole:-builder}")
 done <<EOF
-$("$ORCH" agent --json 2>/dev/null | python3 -c '
+$("$ORCH" agent --json 2>/dev/null | python3 -I -c '
 import json, re, sys
 try:
     rows = json.load(sys.stdin)
