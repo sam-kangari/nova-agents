@@ -51,7 +51,7 @@ List tasks on the board. By default, shows open tasks (`queued`, `running`, `rev
 - `--json`: output a JSON array of matching task objects.
 
 #### `orch show ID [--json]`
-Show full task details: status, owner, priority, effort, model, working directory, dependencies, owned files, acceptance criteria, body, notes, `## RESULT`, and log path.
+The `Time` line shows agent time across all runs and the number of runs. Full task details include status, owner, priority, effort, model, working directory, dependencies, owned files, acceptance criteria, body, notes, `## RESULT`, and log path.
 
 #### `orch tail ID [-n N]`
 Print the last `N` lines (default `40`) of `state/logs/ID.log`.
@@ -60,10 +60,12 @@ Print the last `N` lines (default `40`) of `state/logs/ID.log`.
 Print the last `N` events (default `30`) from `state/events.jsonl`.
 
 #### `orch stats [--json]`
-Show per-lane and overall metrics (`done`, `failed`, `review`, `queued`, `rework`, `avg_seconds`, `busy_seconds`) and a 24-hour completion histogram (`per_hour`, oldest hour first). `rework` counts `reject` events.
+Show agent time by lane and for the whole board. Agent time adds up the time spent on each run, including retries. Two agents working for 10 minutes in parallel count as 20 minutes. Running tasks count up to now. Other tasks only count runs with both a start and a finish. The average covers finished runs.
+
+Use `--json` for per-lane and overall metrics (`done`, `failed`, `review`, `queued`, `rework`, `avg_seconds`, `busy_seconds`) and a 24-hour completion histogram (`per_hour`, oldest hour first). `rework` counts `reject` events.
 
 #### `orch reset --yes`
-Archive the current `state/` folder to `archive/YYYYMMDD-HHMMSS/` and initialize a clean board. `--yes` is required. Keeps `state/.lock`, `state/.counter`, and `state/team.json` in place.
+Run this in the terminal once all running tasks finish. It refuses while any task is running. The command moves the board and its time history to `.orchestra/archive/YYYYMMDD-HHMMSS/` and starts a clean board at zero agent time. Nothing is deleted. `--yes` is required. Keeps `state/.lock`, `state/.counter`, and `state/team.json` in place.
 
 #### `orch snapshot --json [--events N]`
 Read the board, config, agent registry, heartbeats, team status, and recent events under the board lock (`state/.lock`) and print one JSON object (`schema: 1`).
@@ -299,7 +301,9 @@ Overview and kanban board keys (press `?` inside the dashboard for the full list
 | `f` / `m` | Toggle feed filter (all events vs messages) / toggle motion on or off |
 | `n` / `e` | New task / edit selected task |
 | `+` / `-` | Raise or lower selected task effort |
-| `a` / `R` / `r` | Approve / reject with a note / requeue |
+| `a` in review | Approve |
+| `r` or `R` in review | Send back with a note |
+| `r` outside review | Queue again (including blocked and failed tasks) |
 | `x` / `D` / `u` | Cancel task / remove to trash / undo last remove |
 | `M` / `S` / `s` | Models screen / settings screen / stats screen |
 | `?` / `q` | Help screen / quit |

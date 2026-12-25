@@ -2,7 +2,9 @@
 
 One terminal where a lead agent (Claude Code, Codex, or Gemini) plans and reviews while Codex, Gemini, Sonnet, and any custom or local agents build in parallel on a shared task board.
 
-![Nova Agents dashboard](docs/dashboard.svg)
+[![Watch Nova Agents at work in a terminal](docs/nova-agents-tmux.png)](docs/nova-agents-tmux.mp4)
+
+*Click the picture to watch the 90-second video. It shows the real app, recorded with stand-in agents.*
 
 ## Why
 
@@ -20,7 +22,13 @@ nova-agents "add tests and health check endpoint"
 
 If `~/.local/bin` was not already on your `PATH`, reload your shell (`source ~/.zshrc`) before running `nova-agents`.
 
-New to Nova Agents? Start with the [5-minute handbook](docs/handbook.md).
+New to Nova Agents?
+
+- [Catalog](docs/catalog.pdf): what it is, how it works, and its good sides, in a few pages.
+- [Handbook](docs/handbook.md): set it up in 5 minutes, every keyboard shortcut, and how to do common things.
+- [Mac app preview](desktop/README.md): the same team in a window, with its own shortcuts sheet (press `?`).
+
+In review, press `a` to approve a task or `r` to send it back with a note. Press `s` to see how much time the agents spent, and run `orch reset --yes` to start from zero. The old board stays in `.orchestra/archive/`.
 
 ## Requirements and logins
 
@@ -96,7 +104,8 @@ The default view shows team status, progress bar, grouped task tabs, agent cards
 | `Enter` / `Esc` | Open full task detail, press `Enter` again for live worker log, `Esc` to go back |
 | `n` / `e` | Create a new task / edit selected task (body opens `$EDITOR`) |
 | `+` / `-` | Raise or lower selected task effort (`low`, `medium`, `high`) |
-| `a` / `R` / `r` | Approve / reject with a note / requeue |
+| `a` / `r` in review | Approve / send back with a note (`R` also works) |
+| `r` outside review | Queue the task again |
 | `x` / `D` / `u` | Cancel running task (confirm) / remove to trash (confirm) / undo last remove |
 | `b` / `c` | Toggle kanban board / toggle agent cards vs table |
 | `M` / `S` / `s` | Open models screen / settings screen / stats screen |

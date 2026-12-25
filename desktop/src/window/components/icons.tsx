@@ -93,3 +93,8 @@ export function Brand({ size = 22 }: { size?: number }) {
     </svg>
   );
 }
+
+/** The key that does what a button does. Screen readers get `aria-keyshortcuts` instead. */
+export function KeyCap({ children }: { children: string }) {
+  return <kbd className="key" aria-hidden="true">{children}</kbd>;
+}

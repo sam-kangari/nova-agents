@@ -397,6 +397,8 @@ class App:
             actions.step_effort(self, task, 1)
         elif key == "-":
             actions.step_effort(self, task, -1)
+        elif key == "r" and task["status"] == "review":
+            actions.reject(self, task)
         else:
             {"e": actions.edit_task, "a": actions.approve, "R": actions.reject, "r": actions.requeue,
              "x": actions.cancel, "D": actions.remove}[key](self, task)

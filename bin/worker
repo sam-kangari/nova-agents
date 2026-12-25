@@ -393,7 +393,7 @@ else
 fi
 
 # Settings are only read again when the file changes, so idle polling stays cheap.
-settings_stamp() { cksum < "$HERE/settings.json" 2>/dev/null || echo none; }
+settings_stamp() { cksum "$HERE/settings.json" 2>/dev/null || echo none; }
 STAMP=""
 BEAT=$SECONDS
 beat_due() { [ $((SECONDS - BEAT + POLL_SEC)) -ge 24 ]; }

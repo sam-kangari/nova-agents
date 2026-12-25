@@ -3,15 +3,18 @@ import { useEffect, useRef } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import type { Effort, Task } from "../../shared/types.ts";
 import { useActions } from "../actions.tsx";
+import { TimeSpent } from "../components/agent-time.tsx";
 import { useNow } from "../components/hooks.ts";
 import { Icon, Pill, Who } from "../components/icons.tsx";
 import { Modal } from "../components/overlays.tsx";
 import { useShell } from "../context.ts";
 import type { OpenTask, Tab } from "../context.ts";
 import { OFF_IN_APP_TASK } from "../lib/agents.ts";
-import { ago, capital } from "../lib/format.ts";
+import { ago, capital, plural } from "../lib/format.ts";
 import { stuckReason } from "../lib/result.ts";
+import { actionKey, isTyping } from "../lib/shortcuts.ts";
 import { waitingOn } from "../lib/tasks.ts";
+import { duration } from "../lib/time.ts";
 import { Footer } from "./footer.tsx";
 import { BriefPanel, ChangesPanel, HistoryPanel, LogPanel, ResultPanel } from "./panels.tsx";
 
@@ -37,6 +40,24 @@ export function Drawer({ task, open }: { task: Task; open: OpenTask }) {
     const next = dialog.querySelector<HTMLElement>(".drawer-foot .btn.primary:not(:disabled), .drawer-foot .next");
     (next ?? dialog.querySelector<HTMLElement>("#drawer-title"))?.focus();
   });
+
+  // A key presses the footer's own button, so it is off exactly when the button is.
+  useEffect(() => {
+    const keys = (event: globalThis.KeyboardEvent) => {
+      const key = actionKey(event);
+      if (!key || event.defaultPrevented || isTyping(event.target)) return;
+      if (document.querySelector("[role=menu], dialog[open]:not(.drawer)")) return;
+      const button = panel.current?.closest("dialog")
+        ?.querySelector<HTMLButtonElement>(`.drawer-foot [aria-keyshortcuts="${key}"]`);
+      if (!button || button.disabled) return;
+      // Send back moves focus to the note, which must not get this letter.
+      event.preventDefault();
+      button.focus();
+      button.click();
+    };
+    document.addEventListener("keydown", keys);
+    return () => document.removeEventListener("keydown", keys);
+  }, []);
 
   function tabKeys(event: KeyboardEvent) {
     const at = TABS.findIndex(([id]) => id === tab);
@@ -170,6 +191,14 @@ function EffortRow({ task }: { task: Task }) {
         <span>{capital(task.effort)}</span>
       )}
       <span className="muted clip">{says}</span>
+      <TimeSpent tasks={[task]}>
+        {({ seconds, runs }) => runs > 0 && (
+          <span className="spent">
+            <span className="label">Time</span> {duration(seconds)}
+            {runs > 1 && <span className="muted"> in {plural(runs, "run")}</span>}
+          </span>
+        )}
+      </TimeSpent>
     </div>
   );
 }

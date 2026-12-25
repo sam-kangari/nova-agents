@@ -61,6 +61,7 @@ def detail_lines(app, task, inner):
     rows = [("%s  %s → %s" % (task["id"], task["status"].upper(), task["to"]), who(task["to"]))]
     rows += [(line, "bold") for line in ui.wrap(task["title"], inner)]
     meta = ["%s · %s effort · priority %s" % (task["model"] or "model set on start", task["effort"], task["priority"])]
+    meta.append("Time  " + data.task_time(task, app.now))
     if task["model_override"]:
         meta.append("model override " + task["model_override"])
     if task["cwd"]:
@@ -122,12 +123,25 @@ def detail(app, y, x, h, w, task, full=False):
         canvas.put(row, x + 2, text, style, inner)
 
 
-def footer(app, *choices):
+def task_footer(app, *choices):
+    status = (app.selected() or {}).get("status")
+    if status == "review":
+        prefix = " a approve  r send back"
+    elif status in ("blocked", "failed", "cancelled"):
+        prefix = " r queue again"
+    else:
+        prefix = ""
+    footer(app, *choices, prefix=prefix)
+
+
+def footer(app, *choices, prefix=""):
     """Show a recent message, else the longest key hint that fits."""
     canvas = app.canvas
     h, w = canvas.size()
     if app.flash and app.now - app.flash_at < 5:
         canvas.put(h - 1, 0, ui.clip(" " + ui.one_line(app.flash), w - 1), "err" if app.flash_error else "warn")
         return
+    if prefix:
+        choices = [prefix + " " + c for c in choices] + [prefix]
     hint = next((c for c in choices if ui.width(c) <= w - 1), choices[-1])
     canvas.put(h - 1, 0, hint, "dim")
