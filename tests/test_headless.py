@@ -369,6 +369,27 @@ if os.environ.get("ORCH_AGENT") == "architect":
         self.assert_stopped(ws, proc)
         self.assertEqual(self.status(ws, tid), "queued")
 
+    def test_stop_right_after_claim_requeues_task(self):
+        ws = self.workspace()
+        claimed = ws["root"] / "claimed"
+        orch = ws["kit"] / "bin/orch"
+        orch.rename(orch.with_name("orch-real"))
+        make_executable(orch, """#!/usr/bin/env python3
+import os, subprocess, sys, time
+code = subprocess.call([sys.executable, __file__ + "-real"] + sys.argv[1:])
+if sys.argv[1] == "claim" and code == 0:
+    open(os.environ["CLAIMED_FILE"], "w").close()
+    time.sleep(1)
+sys.exit(code)
+""")
+        ws["env"]["CLAIMED_FILE"] = str(claimed)
+        tid = self.run_orch(ws, "add", "--to", "codex", "--title", "Just claimed").stdout.strip()
+        proc = self.start(ws)
+        self.assertTrue(wait_until(claimed.exists), (ws["root"] / "team.err").read_text())
+        proc.terminate()
+        self.assert_stopped(ws, proc)
+        self.assertEqual(self.status(ws, tid), "queued")
+
     def test_int_and_hup_stop_workers_and_cli_tree(self):
         for sig in (signal.SIGINT, signal.SIGHUP):
             with self.subTest(signal=sig):

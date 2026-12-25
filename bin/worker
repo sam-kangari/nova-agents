@@ -236,6 +236,22 @@ except Exception:
 ' "$HERE/state/tasks/$1.json"
 }
 
+# The task this agent has on the board, for a stop that comes before its id is read.
+running_task() {
+  python3 -c '
+import json, sys
+from pathlib import Path
+for path in sorted(Path(sys.argv[1]).glob("T-*.json")):
+    try:
+        task = json.loads(path.read_text())
+        if task.get("status") == "running" and task.get("to") == sys.argv[2]:
+            print(task["id"])
+            break
+    except Exception:
+        pass
+' "$HERE/state/tasks" "$AGENT"
+}
+
 send_idle_hb() {
   if [ -n "$DEFAULT_MODEL" ]; then
     "$ORCH" hb "$AGENT" --status idle --pid $$ --model "$DEFAULT_MODEL" --note "waiting for tasks" >/dev/null
@@ -257,12 +273,14 @@ send_working_hb() {
 }
 
 CURRENT=""
+CLAIMING=0
 RUN_PID=""
 TAIL_PID=""
 cleanup() {
   trap '' INT TERM HUP
   exec < /dev/null  # python won't start on the dead terminal of a closed tab
   [ -n "${RUN_PID:-}" ] && stop_run "$RUN_PID"
+  [ "$CLAIMING" -eq 1 ] && CURRENT="$(running_task)"
   if [ -n "$CURRENT" ] && [ "$(task_status "$CURRENT")" = "running" ]; then
     "$ORCH" requeue "$CURRENT" --from "$AGENT" >/dev/null 2>&1
     "$ORCH" msg --from "$AGENT" --to architect --task "$CURRENT" "worker stopped; task requeued" >/dev/null 2>&1
@@ -400,8 +418,10 @@ while true; do
   CLAIM_ARGS=(claim "$AGENT" --json)
   [ -n "$DEFAULT_MODEL" ] && CLAIM_ARGS+=(--model "$DEFAULT_MODEL")
   [ -n "$MODEL_MAP" ] && CLAIM_ARGS+=(--model-map "$MODEL_MAP")
+  CLAIMING=1
   CLAIM_JSON="$("$ORCH" "${CLAIM_ARGS[@]}" 2>/dev/null)"
   if [ -z "$CLAIM_JSON" ]; then
+    CLAIMING=0
     if beat_due; then
       BEAT=$SECONDS
       send_idle_hb
@@ -454,6 +474,7 @@ EOF
 
   [ -n "$TID" ] || { nap "$POLL_SEC"; continue; }
   CURRENT="$TID"
+  CLAIMING=0
   [ -n "$MODEL" ] || MODEL="$DEFAULT_MODEL"
   [ -n "$RUN_EFFORT" ] || RUN_EFFORT="${EFFORT:-medium}"
 
