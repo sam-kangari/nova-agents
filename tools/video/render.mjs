@@ -1,10 +1,11 @@
-// Plays a recording into xterm in headless Chrome and encodes the frames with ffmpeg.
+// Plays a recording into xterm in headless Chrome and encodes the frames and the voice with ffmpeg.
 // Run alone to draw a saved recording again: node tools/video/render.mjs cast.json
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { LINES, makeClips } from "./voice.mjs";
 
 const HERE = import.meta.dirname;
 const MODULES = path.resolve(HERE, "../../desktop/node_modules/@xterm");
@@ -13,6 +14,7 @@ const FPS = 12;
 const TITLE_SECONDS = 4;
 const END_SECONDS = 6;
 const KEY_SECONDS = 1.6;
+export const LEAD = 0.1; // a line starts this long after its caption
 
 const TITLE = `<h1><b>◆</b> Nova Agents</h1><h2>A team of coding agents in your terminal</h2>
 <small>Real app, recorded with stand-in agents.</small>`;
@@ -27,6 +29,34 @@ const gitSetting = (key) => spawnSync("git", ["config", key], { cwd: HERE, encod
 const PRIVATE = [userInfo().username, userInfo().homedir, hostname().split(".")[0], gitSetting("user.name"), gitSetting("user.email")]
   .filter((s) => s.length > 2)
   .map((s) => s.toLowerCase());
+
+// Where each line falls on the video's clock, counted in frames so it matches the picture.
+function timeline(cast, clips) {
+  const frames = (seconds) => Math.ceil(seconds * FPS);
+  const title = frames(Math.max(TITLE_SECONDS, LEAD + clips.title.seconds + 0.4));
+  const body = frames(cast.length);
+  const end = frames(Math.max(END_SECONDS, LEAD + clips.end.seconds + 1));
+  const total = title + body + end;
+  const captions = cast.events.filter((e) => "caption" in e).map((e) => [e.caption, title + frames(e.t)]);
+  const cues = [["title", 0], ...captions, ["end", title + body]];
+  const lines = cues.map(([key, frame], i) => {
+    if (!clips[key]) throw new Error(`no spoken line for: ${key}`);
+    const at = frame / FPS, start = at + LEAD, stop = start + clips[key].seconds;
+    const next = (cues[i + 1]?.[1] ?? total) / FPS;
+    if (stop > next) throw new Error(`the line for "${key}" runs past its caption, record again`);
+    return { key, path: clips[key].path, at, start, stop, next };
+  });
+  return { title, end, total, lines };
+}
+
+// One track with every line in its place, levelled for the web.
+function soundtrack(lines, seconds, file) {
+  const delayed = lines.map((line, i) => `[${i}]adelay=${Math.round(line.start * 1000)}:all=1[a${i}]`);
+  const mix = `${lines.map((_, i) => `[a${i}]`).join("")}amix=inputs=${lines.length}:normalize=0,` +
+    `loudnorm=I=-16:TP=-2:LRA=11,aresample=48000,apad=whole_dur=${seconds},atrim=end=${seconds}`;
+  execFileSync("ffmpeg", ["-y", "-loglevel", "error", ...lines.flatMap((line) => ["-i", line.path]),
+    "-filter_complex", [...delayed, mix].join(";"), file]);
+}
 
 async function browser(work) {
   const profile = path.join(work, "chrome");
@@ -73,7 +103,7 @@ async function browser(work) {
   return { send, run, close };
 }
 
-export async function render(cast, docs) {
+export async function render(cast, docs, clips) {
   const work = mkdtempSync(path.join(tmpdir(), "nova-video-"));
   for (const source of ["xterm/lib/xterm.js", "xterm/css/xterm.css", "addon-unicode11/lib/addon-unicode11.js"]) {
     copyFileSync(path.join(MODULES, source), path.join(work, path.basename(source)));
@@ -84,8 +114,16 @@ export async function render(cast, docs) {
   const poster = path.join(docs, "nova-agents-tmux.png");
 
   const chrome = await browser(work);
-  let ffmpeg;
+  let ffmpeg, total;
   try {
+    const plan = timeline(cast, clips ?? (await makeClips(work)));
+    total = plan.total / FPS;
+    const voice = path.join(work, "voice.wav");
+    soundtrack(plan.lines, total, voice);
+    console.log("caption    clip start  clip end  next caption  line");
+    for (const line of plan.lines) {
+      console.log([line.at, line.start, line.stop, line.next].map((s) => s.toFixed(2).padStart(7)).join("    "), "", LINES[line.key]);
+    }
     await chrome.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
     await chrome.send("Page.enable");
     await chrome.send("Page.navigate", { url: pathToFileURL(path.join(work, "stage.html")).href });
@@ -96,8 +134,8 @@ export async function render(cast, docs) {
     if (width > 1920 || height > 968) throw new Error(`terminal does not fit: ${width}x${height}`);
 
     ffmpeg = spawn("ffmpeg", [
-      "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(FPS), "-i", "-",
-      "-an", "-c:v", "libx264", "-preset", "slow", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", video,
+      "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(FPS), "-i", "-", "-i", voice,
+      "-c:a", "aac", "-b:a", "96k", "-c:v", "libx264", "-preset", "slow", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", video,
     ], { stdio: ["pipe", "inherit", "inherit"] });
     const encoded = new Promise((done, failed) => ffmpeg.once("exit", (code) => (code === 0 ? done() : failed(new Error(`ffmpeg exit ${code}`)))));
 
@@ -105,13 +143,13 @@ export async function render(cast, docs) {
     const put = async (png) => {
       if (!ffmpeg.stdin.write(png)) await new Promise((done) => ffmpeg.stdin.once("drain", done));
     };
-    const hold = async (state, seconds) => {
+    const hold = async (state, frames) => {
       await chrome.run(`show(${JSON.stringify(state)})`);
       const png = await shot();
-      for (let i = 0; i < Math.round(seconds * FPS); i++) await put(png);
+      for (let i = 0; i < frames; i++) await put(png);
     };
 
-    await hold({ card: TITLE }, TITLE_SECONDS);
+    await hold({ card: TITLE }, plan.title);
 
     const state = { caption: "", box: null, keys: [] };
     let out = 0, at = 0, keysUntil = 0, png = null, drawn = "", posterDue = false;
@@ -147,7 +185,7 @@ export async function render(cast, docs) {
         drawn = "";
       }
     }
-    await hold({ card: END }, END_SECONDS);
+    await hold({ card: END }, plan.end);
     ffmpeg.stdin.end();
     await encoded;
   } finally {
@@ -155,8 +193,7 @@ export async function render(cast, docs) {
     await chrome.close();
     rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
-  const seconds = TITLE_SECONDS + cast.length + END_SECONDS;
-  console.log(`${video}: ${seconds.toFixed(1)} s, ${(statSync(video).size / 1e6).toFixed(2)} MB`);
+  console.log(`${video}: ${total.toFixed(1)} s, ${(statSync(video).size / 1e6).toFixed(2)} MB`);
 }
 
 if (process.argv[1] === import.meta.filename) {

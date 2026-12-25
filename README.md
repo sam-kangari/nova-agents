@@ -4,7 +4,7 @@ One terminal where a lead agent (Claude Code, Codex, or Gemini) plans and review
 
 [![Watch Nova Agents at work in a terminal](docs/nova-agents-tmux.png)](docs/nova-agents-tmux.mp4)
 
-*Click the picture to watch the 90-second video. It shows the real app, recorded with stand-in agents.*
+*Click the picture to watch the 96-second video, with sound. It shows the real app, recorded with stand-in agents.*
 
 ## Why
 

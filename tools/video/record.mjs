@@ -1,10 +1,12 @@
-// Records the real terminal version in a throwaway project, then renders the video.
+// Records the real terminal version in a throwaway project, paced by the voice, then renders the video.
 // Run: node tools/video/record.mjs [--cast file.json]
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { render } from "./render.mjs";
+import { LEAD, render } from "./render.mjs";
+import { makeClips } from "./voice.mjs";
 
 const HERE = import.meta.dirname;
 const REPO = path.resolve(HERE, "../..");
@@ -140,7 +142,7 @@ const status = (id) => () => {
 
 const open = (gate) => writeFileSync(path.join(gates, gate), "");
 
-async function story(term, cast) {
+async function story(term, cast, clips) {
   const start = Date.now();
   // the video's clock: it stands still while a long wait is cut out
   let skipped = 0, frozen = null;
@@ -154,7 +156,15 @@ async function story(term, cast) {
   }
   term.onData((data) => cast.output.push([now(), data]));
   const mark = (event) => cast.events.push({ t: now(), ...event });
-  const say = (caption) => mark({ caption });
+  // a caption waits until the line before it has been heard
+  let quietAt = 0;
+  const heard = () => sleep(Math.max(0, quietAt - now()));
+  async function say(caption, extra) {
+    await heard();
+    if (!clips[caption]) throw new Error(`no spoken line for: ${caption}`);
+    mark({ caption, ...extra });
+    quietAt = now() + LEAD + clips[caption].seconds + 0.4;
+  }
 
   async function press(caps, bytes, after = 0.6) {
     mark({ keys: caps });
@@ -179,7 +189,7 @@ async function story(term, cast) {
   const UP = "\x1b[A", DOWN = "\x1b[B", RIGHT = "\x1b[C";
   const ARROWS = { [UP]: ["Ctrl-b", "↑"], [DOWN]: ["Ctrl-b", "↓"], [RIGHT]: ["Ctrl-b", "→"] };
 
-  say("One command starts the team, with your goal.");
+  await say("One command starts the team, with your goal.");
   await sleep(0.6);
   await type('nova-agents "Add gift cards to the shop"', 0.045);
   await sleep(0.5);
@@ -202,16 +212,17 @@ async function story(term, cast) {
     ["Bottom: your own shell, for git, tests and orch commands.", around(all.shell)],
   ];
   for (const [caption, rect] of tour) {
-    mark({ caption, box: rect });
-    await sleep(3.1);
+    await say(caption, { box: rect });
+    await sleep(2.5);
   }
+  await heard();
   mark({ box: null });
 
-  say("The architect splits the goal into tasks.");
+  await say("The architect splits the goal into tasks.");
   open("plan");
   await until("four tasks", status("T-0004:queued"));
   await sleep(1.4);
-  say("Workers run at the same time. One task waits for another.");
+  await say("Workers run at the same time. One task waits for another.");
   await until("three running", () => ["T-0001", "T-0002", "T-0003"].every((id) => status(`${id}:running`)()));
   await sleep(2.2);
   mark({ poster: true });
@@ -219,34 +230,34 @@ async function story(term, cast) {
 
   open("T-0001");
   await until("review of T-0001", status("T-0001:review"));
-  say("A task is ready for review. Go to the dashboard and zoom it.");
+  await say("A task is ready for review. Go to the dashboard and zoom it.");
   await sleep(1.2);
   await focus("dashboard", ARROWS, [RIGHT, UP, UP]);
   await press(["Ctrl-b", "z"], "\x02z", 1.2);
   await press(["3"], "3", 1.0);
-  say("Press Enter to read what the worker did.");
+  await say("Press Enter to read what the worker did.");
   await press(["Enter"], "\r", 2.9);
-  say('Press "a" to approve it.');
+  await say('Press "a" to approve it.');
   await sleep(1.5);
   await press(["a"], "a", 1.0);
   await until("T-0001 done", status("T-0001:done"));
   await until("T-0004 to start", status("T-0004:running"));
-  say("Approved. The task that was waiting starts by itself.");
+  await say("Approved. The task that was waiting starts by itself.");
   await press(["2"], "2", 2.6);
 
   open("T-0003");
   await until("review of T-0003", status("T-0003:review"));
-  say('Not right yet? Press "r" and say what to change.');
+  await say('Not right yet? Press "r" and say what to change.');
   await press(["3"], "3", 1.4);
   await press(["r"], "r", 0.8);
   await type("Show the balance on the page too", 0.05);
   await sleep(1.0);
   await press(["Enter"], "\r", 0.8);
-  say("It goes back to the worker, with your note.");
+  await say("It goes back to the worker, with your note.");
   await press(["2"], "2", 2.6);
   for (const gate of ["T-0002", "T-0003.2", "T-0004"]) open(gate);
 
-  say("Press M to change which model an agent uses.");
+  await say("Press M to change which model an agent uses.");
   await press(["M"], "M", 1.2);
   mark({ keys: ["↓", "↓", "↓", "→", "→"] });
   for (const key of [DOWN, DOWN, DOWN, RIGHT, RIGHT]) {
@@ -254,7 +265,7 @@ async function story(term, cast) {
     term.write(key);
   }
   await sleep(0.7);
-  say("Pick a cell, type the model, save with Ctrl-S.");
+  await say("Pick a cell, type the model, save with Ctrl-S.");
   await press(["Enter"], "\r", 0.9);
   await type("opus", 0.16);
   await sleep(0.8);
@@ -262,14 +273,15 @@ async function story(term, cast) {
   await press(["Esc"], "\x1b", 0.3);
 
   await until("all runs to end", () => ["T-0002", "T-0003", "T-0004"].every((id) => status(`${id}:review`)()));
-  say("Press s for time spent. Agents working side by side add up.");
+  await say("Press s for time spent. Agents working side by side add up.");
   await press(["s"], "s", 0.2);
   mark({ box: { x: 0, y: 0, w: 80, h: 13 } });
   await sleep(3.8);
+  await heard();
   mark({ box: null });
   await press(["Esc"], "\x1b", 0.3);
 
-  say('"orch reset --yes" starts again from zero.');
+  await say('"orch reset --yes" starts again from zero.');
   await press(["Ctrl-b", "z"], "\x02z", 0.6);
   await focus("shell", ARROWS, [DOWN, DOWN, DOWN]);
   term.write("\x0c");
@@ -289,8 +301,9 @@ async function story(term, cast) {
     }), 45);
     await sleep(1.5);
   });
-  say("Nothing is deleted. The old board is kept in an archive.");
+  await say("Nothing is deleted. The old board is kept in an archive.");
   await sleep(3.4);
+  await heard();
   cast.length = now();
 }
 
@@ -332,14 +345,18 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
 const flag = process.argv.indexOf("--cast");
 const castFile = flag > 0 ? path.resolve(process.argv[flag + 1]) : null;
 const cast = { cols: COLS, rows: ROWS, output: [], events: [] };
+const sound = mkdtempSync(path.join(tmpdir(), "nova-voice-"));
+process.on("exit", () => rmSync(sound, { recursive: true, force: true }));
+let clips;
 
 try {
+  clips = await makeClips(sound);
   const pty = setUp();
   term = pty.spawn("/bin/bash", ["--noprofile", "--rcfile", rc, "-i"], { name: "xterm-256color", cols: COLS, rows: ROWS, cwd: project, env });
-  await story(term, cast);
+  await story(term, cast, clips);
 } finally {
   cleanUp();
 }
 if (castFile) writeFileSync(castFile, JSON.stringify(cast));
 console.log(`recorded ${cast.length.toFixed(1)} s${castFile ? ` to ${castFile}` : ""}`);
-await render(cast, path.join(REPO, "docs"));
+await render(cast, path.join(REPO, "docs"), clips);
