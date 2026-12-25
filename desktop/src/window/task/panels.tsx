@@ -1,5 +1,5 @@
 // What each tab of the task panel shows. All task text is shown as text.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, RefObject } from "react";
 import type { Task, TaskChanges, TaskChangesView } from "../../shared/types.ts";
 import { useNow } from "../components/hooks.ts";
@@ -9,10 +9,11 @@ import { useOverlays } from "../components/overlays.tsx";
 import { useCalls, useDraft, useShell } from "../context.ts";
 import { agentName } from "../lib/agents.ts";
 import { parseDiff } from "../lib/diff.ts";
+import type { DiffFile } from "../lib/diff.ts";
 import { plainError } from "../lib/errors.ts";
 import { ago, plural, splitList } from "../lib/format.ts";
 import { historyOf } from "../lib/history.ts";
-import { lineKind, logLines, waitFor } from "../lib/log.ts";
+import { keepSame, lineKind, newestLines, waitFor } from "../lib/log.ts";
 import { parseResult } from "../lib/result.ts";
 
 function Empty({ icon, children }: { icon: IconName; children: string }) {
@@ -141,7 +142,13 @@ function usePolled<T>(read: () => Promise<T>, running: boolean, stamp: string) {
       last.current = Date.now();
       try {
         const data = await latest.current();
-        if (!gone) setValue({ data });
+        if (!gone) {
+          setValue((old) => {
+            const before = old && "data" in old ? old.data : null;
+            const kept = keepSame(before as object | null, data as object) as T;
+            return old && kept === before ? old : { data: kept };
+          });
+        }
       } catch (error) {
         if (!gone) setValue({ problem: (error as Error).message });
       }
@@ -178,9 +185,16 @@ export function LogPanel({ task, scroller }: { task: Task; scroller: RefObject<H
     if (element && atEnd.current) element.scrollTop = element.scrollHeight;
   }, [log]);
 
+  const text = log && "data" in log ? log.data.text : "";
+  const { lines, earlier } = useMemo(() => newestLines(text), [text]);
+  // Numbered from the start of the text, so a line keeps its element as the window slides.
+  const rows = useMemo(
+    () => lines.map((line, i) => <li key={earlier + i} className={lineKind(line)}>{line || " "}</li>),
+    [lines, earlier],
+  );
+
   if (!log) return <Empty icon="terminal">Reading the log...</Empty>;
   if ("problem" in log) return <Empty icon="failed">{`The log could not be read: ${log.problem}`}</Empty>;
-  const lines = logLines(log.data.text);
   if (!lines.length) {
     return <Empty icon="terminal">{task.status === "running"
       ? "No output yet. It shows here as the agent works."
@@ -188,10 +202,10 @@ export function LogPanel({ task, scroller }: { task: Task; scroller: RefObject<H
   }
   return (
     <>
-      {log.data.truncated && <p className="hint">This log is long. Only the newest part is shown.</p>}
-      <ol className="log" aria-label="Live log">
-        {lines.map((line, i) => <li key={i} className={lineKind(line)}>{line || " "}</li>)}
-      </ol>
+      {(log.data.truncated || earlier > 0) && (
+        <p className="hint">This log is long. Earlier lines are left out and only the newest are shown.</p>
+      )}
+      <ol className="log" aria-label="Live log">{rows}</ol>
     </>
   );
 }
@@ -200,6 +214,9 @@ export function ChangesPanel({ task }: { task: Task }) {
   const { bridge } = useShell();
   const view = usePolled<TaskChangesView>(() => bridge.task.changes(task.id), task.status === "running",
     `${task.status} ${task.updated}`);
+  const text = view && "data" in view ? view.data.diff : "";
+  const parsed = useMemo(() => parseDiff(text), [text]);
+  const boxes = useMemo(() => parsed.files.map((file, i) => <DiffBox key={`${i} ${file.path}`} file={file} />), [parsed]);
   const guess = (
     <p className="guess">
       <Icon name="failed" />
@@ -209,9 +226,8 @@ export function ChangesPanel({ task }: { task: Task }) {
   );
   if (!view) return <>{guess}<Empty icon="edit">Looking for changes...</Empty></>;
   if ("problem" in view) return <>{guess}<Empty icon="failed">{`The changes could not be read: ${view.problem}`}</Empty></>;
-  const { diff, truncated, problem } = view.data;
+  const { truncated, problem } = view.data;
   if (problem) return <>{guess}<Empty icon="edit">{problem}</Empty></>;
-  const parsed = parseDiff(diff);
   if (!parsed.files.length) {
     return <>{guess}<Empty icon="edit">{task.files.length
       ? `No changes to show in ${task.files.join(", ")}.`
@@ -221,27 +237,34 @@ export function ChangesPanel({ task }: { task: Task }) {
     <>
       {guess}
       {(truncated || parsed.hidden > 0) && (
-        <p className="hint">These changes are long. Only the first part is shown.</p>
+        <p className="hint">
+          These changes are long. Only the first part is shown.
+          {parsed.hiddenFiles > 0 && ` ${truncated ? "At least " : ""}${plural(parsed.hiddenFiles, "more file is", "more files are")} not shown.`}
+        </p>
       )}
-      {parsed.files.map((file, i) => (
-        <div className="diff" key={`${i} ${file.path}`}>
-          <div className="diff-head">
-            <span className="mono wrap grow">{file.path || "Changes"}</span>
-            <span className="good">+{file.added} added</span>
-            <span className="bad">−{file.removed} removed</span>
-          </div>
-          <ol tabIndex={0} aria-label={`Changes in ${file.path}`}>
-            {file.lines.map((line, at) => (
-              <li key={at} className={line.kind}>
-                <span className="sign" aria-hidden="true">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
-                {(line.kind === "add" || line.kind === "del") && <span className="sr">{line.kind === "add" ? "Added: " : "Removed: "}</span>}
-                <code>{line.text}</code>
-              </li>
-            ))}
-          </ol>
-        </div>
-      ))}
+      {boxes}
     </>
+  );
+}
+
+function DiffBox({ file }: { file: DiffFile }) {
+  return (
+    <div className="diff">
+      <div className="diff-head">
+        <span className="mono wrap grow">{file.path || "Changes"}</span>
+        <span className="good">+{file.added} added</span>
+        <span className="bad">−{file.removed} removed</span>
+      </div>
+      <ol tabIndex={0} aria-label={`Changes in ${file.path}`}>
+        {file.lines.map((line, at) => (
+          <li key={at} className={line.kind}>
+            <span className="sign" aria-hidden="true">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
+            {(line.kind === "add" || line.kind === "del") && <span className="sr">{line.kind === "add" ? "Added: " : "Removed: "}</span>}
+            <code>{line.text}</code>
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }
 

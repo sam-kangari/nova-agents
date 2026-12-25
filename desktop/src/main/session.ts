@@ -1,4 +1,4 @@
-// Owns the active project (Engine, Board, Team, ArchitectSession), recent projects,
+// Owns the active project (Engine, Board, Team, ArchitectSession, Nudges), recent projects,
 // allowed folders, CLI discovery, and task log/diff reads.
 import { basename, resolve } from "node:path";
 import { Board } from "../core/board.ts";
@@ -9,6 +9,7 @@ import { readTaskChanges, readTaskLog } from "../core/tasks.ts";
 import { Team } from "../core/team.ts";
 import { CODE_NOT_RUN } from "../shared/types.ts";
 import type {
+  ArchitectNudge,
   ArchitectState,
   BoardState,
   Discovery,
@@ -22,6 +23,8 @@ import type {
   TeamState,
 } from "../shared/types.ts";
 import { ArchitectSession } from "./architect.ts";
+import type { ArchitectSessionOptions } from "./architect.ts";
+import { Nudges } from "./nudges.ts";
 import { listLocalModels } from "./ollama.ts";
 import { safeMessage } from "./validate.ts";
 
@@ -32,6 +35,7 @@ interface ActiveProject {
   board: Board;
   team: Team;
   architect: ArchitectSession;
+  nudges: Nudges;
   discovery: Discovery;
   unsubs: Array<() => void>;
 }
@@ -43,8 +47,17 @@ export interface SessionEvents {
   onTeamEvent: (event: TeamEvent) => void;
   onArchitectData: (chunk: string) => void;
   onArchitectState: (state: ArchitectState) => void;
+  onNudges: (nudges: ArchitectNudge[]) => void;
   onProjectOpen: (project: OpenProject | null) => void;
 }
+
+/** Tests pass their own. */
+export interface SessionTools {
+  discover?: () => Promise<Discovery>;
+  spawnPty?: ArchitectSessionOptions["spawnPty"];
+}
+
+const SWITCHING = { ok: false, message: "Another project is still opening or closing." } as const;
 
 export class Session {
   private readonly projects: Projects;
@@ -52,10 +65,15 @@ export class Session {
   private readonly allowedFolders = new Set<string>();
   private discoveryCache: Promise<Discovery> | null = null;
   private active: ActiveProject | null = null;
+  /** True while a project is being opened or closed: one at a time. */
+  private switching = false;
+  private stopped = false;
+  private readonly tools: SessionTools;
 
-  constructor(userDataDir: string, events: SessionEvents) {
+  constructor(userDataDir: string, events: SessionEvents, tools: SessionTools = {}) {
     this.projects = new Projects(userDataDir);
     this.events = events;
+    this.tools = tools;
   }
 
   /** Marks a folder selected via the native folder dialog as allowed to open/inspect. */
@@ -93,7 +111,7 @@ export class Session {
 
   async discoverTools(fresh = false): Promise<Discovery> {
     if (fresh || !this.discoveryCache) {
-      this.discoveryCache = discover();
+      this.discoveryCache = (this.tools.discover ?? discover)();
     }
     return this.discoveryCache;
   }
@@ -104,6 +122,16 @@ export class Session {
   }
 
   async openProject(folder: string): Promise<{ ok: true } | { ok: false; message: string }> {
+    if (this.switching) return SWITCHING;
+    this.switching = true;
+    try {
+      return await this.open(folder);
+    } finally {
+      this.switching = false;
+    }
+  }
+
+  private async open(folder: string): Promise<{ ok: true } | { ok: false; message: string }> {
     const resolved = resolve(folder);
     if (!this.isFolderAllowed(resolved)) {
       return { ok: false, message: "Only folders from the picker or recent list can be opened." };
@@ -125,6 +153,7 @@ export class Session {
     await this.teardownActive();
 
     const discovery = await this.discoverTools(false);
+    if (this.stopped) return { ok: false, message: "Nova Agents is quitting." };
     const home = engineHome(resolved);
     const engine = new Engine({ home, path: discovery.path });
     const board = new Board(engine);
@@ -137,36 +166,47 @@ export class Session {
       path: discovery.path,
       getProvider: () => board.current.snapshot?.architect.provider ?? "claude",
       isWindowLive: this.events.isWindowLive,
-      isAppTeamRunning: () => team.state.status === "running",
+      spawnPty: this.tools.spawnPty,
       onData: (chunk) => this.events.onArchitectData(chunk),
       onState: (state) => this.events.onArchitectState(state),
     });
 
+    const nudges = new Nudges(
+      (text) => architect.sendGoal(text),
+      (list) => this.events.onNudges(list),
+    );
+
     const unsubs: Array<() => void> = [
       board.onChange((state) => this.events.onBoardChange(state)),
       board.onNudge((event) => {
-        if (event.to && event.to !== "architect") return;
-        if (team.state.status !== "running") return;
-        architect.queueNudge(event.text);
+        if (team.state.status === "running") nudges.add(event);
       }),
       team.onState((state) => this.events.onTeamState(state)),
       team.onEvent((event) => this.events.onTeamEvent(event)),
     ];
 
-    this.active = { info, engineHome: home, engine, board, team, architect, discovery, unsubs };
+    const project = { info, engineHome: home, engine, board, team, architect, nudges, discovery, unsubs };
+    this.active = project;
     this.projects.add(resolved);
     await board.start();
+    if (this.active !== project) return { ok: false, message: "Nova Agents is quitting." };
     this.events.onProjectOpen(info);
     return { ok: true };
   }
 
   async closeProject(): Promise<{ ok: true } | { ok: false; message: string }> {
+    if (this.switching) return SWITCHING;
     if (!this.active) return { ok: true };
     if (this.isTeamActive()) {
       return { ok: false, message: "Stop the team before switching projects." };
     }
-    await this.teardownActive();
-    this.events.onProjectOpen(null);
+    this.switching = true;
+    try {
+      await this.teardownActive();
+      this.events.onProjectOpen(null);
+    } finally {
+      this.switching = false;
+    }
     return { ok: true };
   }
 
@@ -243,6 +283,15 @@ export class Session {
     this.active?.architect.drawn(characters);
   }
 
+  nudges(): ArchitectNudge[] {
+    return this.active?.nudges.list() ?? [];
+  }
+
+  async answerNudge(id: number, send: boolean): Promise<Result> {
+    if (!this.active) return { ok: false, code: CODE_NOT_RUN, message: "No project is open." };
+    return this.active.nudges.answer(id, send);
+  }
+
   /** The page was closed, crashed or starts again. The architect keeps running. */
   onPageGone(): void {
     this.active?.architect.onPageGone();
@@ -289,10 +338,12 @@ export class Session {
 
   /** Stops team, disposes architect synchronously, and stops board polling. */
   async stopAll(): Promise<void> {
+    this.stopped = true;
     const current = this.active;
     if (!current) return;
     this.active = null;
     for (const unsub of current.unsubs) unsub();
+    current.nudges.close();
     current.architect.dispose();
     await current.team.stop();
     await current.board.stop();
@@ -308,6 +359,7 @@ export class Session {
     if (!current) return;
     this.active = null;
     for (const unsub of current.unsubs) unsub();
+    current.nudges.close();
     current.architect.dispose();
     await current.board.stop();
   }

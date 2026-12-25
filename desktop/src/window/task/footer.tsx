@@ -1,12 +1,13 @@
 // The buttons under the task panel. Only what makes sense in the task's state.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Task } from "../../shared/types.ts";
 import { useActions } from "../actions.tsx";
 import { Icon } from "../components/icons.tsx";
 import type { IconName } from "../components/icons.tsx";
 import { useOverlays } from "../components/overlays.tsx";
-import { useCalls, useDraft, useShell } from "../context.ts";
+import { OFFLINE_MESSAGE, runTaskAction, useTaskLock, useTaskLocked } from "../components/task-lock.ts";
+import { useDraft, useShell } from "../context.ts";
 import type { DrawerMode } from "../context.ts";
 import { plainError } from "../lib/errors.ts";
 import { needsYou } from "../lib/tasks.ts";
@@ -15,9 +16,10 @@ import { editKey } from "./panels.tsx";
 export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
   const shell = useShell();
   const actions = useActions();
-  const off = !shell.canWrite;
+  const locked = useTaskLocked(task.id);
+  const off = !shell.canWrite || locked;
   const view = () => shell.setOpen({ id: task.id, tab: "brief", mode: "view" });
-  const offHint = off ? <p className="hint">Buttons are off while the connection is lost.</p> : null;
+  const offHint = !shell.canWrite ? <p className="hint">{OFFLINE_MESSAGE}</p> : null;
 
   if (mode === "sendBack") return <SendBack task={task} />;
 
@@ -93,9 +95,14 @@ export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
 function SendBack({ task }: { task: Task }) {
   const shell = useShell();
   const { toast } = useOverlays();
-  const call = useCalls();
+  const taskLock = useTaskLock();
+  const locked = useTaskLocked(task.id);
+  const [expected] = useState(task.status);
   const [note, setNote, clear] = useDraft(`back ${task.id}`, () => "");
   const [error, setError] = useState("");
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+
   const close = () => {
     shell.setOpen({ id: task.id, tab: "result", mode: "view" });
     document.getElementById("drawer-title")?.focus();
@@ -103,14 +110,33 @@ function SendBack({ task }: { task: Task }) {
 
   async function send(event: FormEvent) {
     event.preventDefault();
+    if (!shell.canWrite) {
+      setError(OFFLINE_MESSAGE);
+      return;
+    }
     const text = note.trim();
     if (!text) return;
-    const result = await call("back", () => shell.bridge.actions.sendBack(task.id, text));
-    if (!result) return;
-    if (!result.ok) return setError(plainError(result));
+    const outcome = await runTaskAction(
+      task.id,
+      shell.canWrite,
+      taskLock,
+      () => shell.bridge.actions.sendBack(task.id, expected, text),
+    );
+    if (outcome.kind === "offline") {
+      if (mounted.current) setError(OFFLINE_MESSAGE);
+      else toast(OFFLINE_MESSAGE, { bad: true });
+      return;
+    }
+    if (outcome.kind === "locked") return;
+    if (outcome.kind === "failed") {
+      const message = plainError(outcome.result);
+      if (mounted.current) setError(message);
+      else toast(message, { bad: true });
+      return;
+    }
     clear();
     toast(`Sent back ${task.id}. It is in the queue again.`);
-    close();
+    if (mounted.current) close();
   }
 
   return (
@@ -121,14 +147,19 @@ function SendBack({ task }: { task: Task }) {
           placeholder="For example: show the card error under the field, not at the top"
           onChange={(e) => { setNote(e.target.value); setError(""); }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form!.requestSubmit();
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              if (!shell.canWrite) setError(OFFLINE_MESSAGE);
+              else if (note.trim() && !locked) e.currentTarget.form!.requestSubmit();
+            }
           }} />
         <span id="note-hint" className="hint">A note is needed. Command and Return sends it.</span>
+        {!shell.canWrite && !error && <span className="hint">{OFFLINE_MESSAGE}</span>}
         {error && <span className="error" role="alert">{error}</span>}
       </div>
       <div className="row end">
         <button type="button" className="btn" data-key="note-cancel" onClick={() => { clear(); close(); }}>Cancel</button>
-        <button type="submit" className="btn primary" data-key="note-send" disabled={!note.trim() || !shell.canWrite}>
+        <button type="submit" className="btn primary" data-key="note-send" disabled={!note.trim() || !shell.canWrite || locked}>
           <Icon name="back" size={14} />Send back
         </button>
       </div>

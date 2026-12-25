@@ -80,7 +80,7 @@ function AgentRow({ agent, local }: { agent: Agent; local: string[] }) {
   const shell = useShell();
   const { snapshot, bridge, canWrite } = shell;
   const actions = useActions();
-  const { confirm, toast } = useOverlays();
+  const { confirm } = useOverlays();
   const busy = snapshot.tasks.some((t) => t.status === "running" && t.to === agent.id);
   const held = snapshot.tasks.some((t) => t.to === agent.id && ["queued", "blocked", "running"].includes(t.status));
   const excluded = shell.offInApp(agent) && isClaudeWorker(agent);
@@ -149,12 +149,8 @@ function AgentRow({ agent, local }: { agent: Agent; local: string[] }) {
                 )}
               </div>
               <ModelPicker id={id} dataKey={id} value={cell.model ?? ""} options={options} disabled={!canWrite}
-                onCommit={async (model) => {
-                  const ok = await actions.change(id, () => bridge.actions.setModel(agent.id, level, { model }),
-                    `Saved model for ${agent.id}`);
-                  if (!ok && !canWrite) toast("Buttons are off while the connection is lost.", { bad: true });
-                  return ok;
-                }} />
+                onCommit={(model) =>
+                  actions.change(id, () => bridge.actions.setModel(agent.id, level, { model }), `Saved model for ${agent.id}`)} />
             </div>
           );
         })}
@@ -182,10 +178,13 @@ function AddAgent({ local, onDone }: { local: string[]; onDone: () => void }) {
     document.getElementById("agent-id")?.focus();
   }, []);
 
-  const close = () => {
-    clear();
+  const hide = () => {
     onDone();
     focusSoon("add-local");
+  };
+  const cancel = () => {
+    clear();
+    hide();
   };
 
   async function submit(event: FormEvent) {
@@ -208,7 +207,7 @@ function AddAgent({ local, onDone }: { local: string[]; onDone: () => void }) {
 
   return (
     <form className="add-agent" aria-labelledby="add-title" onSubmit={submit} noValidate
-      onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) close(); }}>
+      onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) hide(); }}>
       <div>
         <h2 id="add-title">Add a local model</h2>
         <p className="hint">It runs on this Mac and becomes one more agent on the team.</p>
@@ -240,7 +239,7 @@ function AddAgent({ local, onDone }: { local: string[]; onDone: () => void }) {
       </div>
       {error && <p className="error wrap" role="alert">{error}</p>}
       <div className="row end">
-        <button type="button" className="btn" data-key="agent-cancel" onClick={close}>Cancel</button>
+        <button type="button" className="btn" data-key="agent-cancel" onClick={cancel}>Cancel</button>
         <button type="submit" className="btn primary" data-key="agent-add" disabled={!canWrite}>Add agent</button>
       </div>
     </form>

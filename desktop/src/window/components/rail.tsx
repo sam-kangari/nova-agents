@@ -3,6 +3,7 @@ import { useActions } from "../actions.tsx";
 import { useShell } from "../context.ts";
 import type { Screen } from "../context.ts";
 import { needsYou } from "../lib/tasks.ts";
+import { errorText } from "./hooks.ts";
 import type { Theme } from "./hooks.ts";
 import { Brand, Icon } from "./icons.tsx";
 import type { IconName } from "./icons.tsx";
@@ -91,9 +92,10 @@ export function Banner() {
   const { toast } = useOverlays();
   const { team } = shell;
   if (shell.stale) {
-    const retry = () => void shell.bridge.board.current().then((board) => {
-      toast(board.stale ? "Still no connection" : "Connected again");
-    });
+    const retry = () => void shell.bridge.board.current().then(
+      (board) => { toast(board.stale ? "Still no connection" : "Connected again"); },
+      (error: unknown) => { toast(`Still no connection: ${errorText(error)}`, { bad: true }); },
+    );
     return (
       <div className="banner bad drag" role="alert">
         <Icon name="offline" size={18} />

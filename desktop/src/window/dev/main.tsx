@@ -25,6 +25,11 @@ const start: Start = {
 
 const fake = createFake(screen === "welcome" ? "welcome" : state,
   pick("arch", ["off", "running", "ended", "failed"]));
+if (query.has("nudges")) {
+  fake.nudge("codex", "T-0011 is ready for review. All 48 tests pass and the diff is small.");
+  fake.nudge("gemini", "Should the checkout error message also mention expired cards?");
+  fake.nudge("sonnet", "I updated the accessibility labels on the payment fields.");
+}
 // For trying things from the console and for automated checks.
 Object.assign(window, { nova: fake.bridge, fake });
 render(fake.bridge, start);

@@ -17,12 +17,14 @@ import { CODE_BAD_INPUT } from "../shared/types.ts";
 import type { QuitChoice } from "../shared/types.ts";
 import { CH } from "./channels.ts";
 import { AppTray, installAppMenu } from "./menu.ts";
+import { QuitPrompt } from "./quit.ts";
 import { Session } from "./session.ts";
 import {
   expectAgentId,
   expectArchitectChoice,
   expectConfigPair,
   expectEffort,
+  expectGoal,
   expectModelChange,
   expectMovePlace,
   expectNewAgent,
@@ -32,6 +34,7 @@ import {
   expectQuitChoice,
   expectRemoveOptions,
   expectRetry,
+  expectStatus,
   expectString,
   expectTaskChanges,
   expectTaskId,
@@ -74,7 +77,6 @@ const CSP = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-/** How long the window may take to show the question, not to answer it. */
 const QUIT_SHOWN_TIMEOUT_MS = 3000;
 
 protocol.registerSchemesAsPrivileged([
@@ -94,9 +96,6 @@ let forceClosing = false;
 let shuttingDown = false;
 let readyToQuit = false;
 let lastCrash = 0;
-let pendingQuitPrompt: Promise<QuitChoice> | null = null;
-let resolveQuitAnswer: ((choice: QuitChoice | null) => void) | null = null;
-let quitShownTimer: NodeJS.Timeout | undefined;
 
 function isWindowLive(): boolean {
   return mainWindow !== null && !mainWindow.isDestroyed() && !mainWindow.webContents.isCrashed();
@@ -146,12 +145,19 @@ function handleAction(
   });
 }
 
+function revealWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
 function showOrCreateWindow(): void {
+  // A window opened now would be taken away under the user's hands.
+  if (shuttingDown) return;
   appTray?.hide();
   if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    revealWindow();
     return;
   }
   const win = new BrowserWindow({
@@ -175,11 +181,12 @@ function showOrCreateWindow(): void {
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event) => event.preventDefault());
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
-  // A page that starts again reads the terminal from its history.
-  win.webContents.on("did-start-loading", () => coreSession?.onPageGone());
+  // A page that starts again reads the terminal from its history. Only a
+  // navigation that happened counts: a refused one leaves the page listening.
+  win.webContents.on("did-navigate", () => coreSession?.onPageGone());
   win.webContents.on("render-process-gone", () => {
     coreSession?.onPageGone();
-    resolveQuitAnswer?.(null);
+    quitPrompt.answer(null);
     const now = Date.now();
     if (shuttingDown || now - lastCrash < CRASH_LOOP_MS) return;
     lastCrash = now;
@@ -206,6 +213,8 @@ async function askNativeQuitDialog(): Promise<QuitChoice> {
   const count = coreSession?.runningTaskCount() ?? 0;
   const message =
     count === 1 ? "1 task is still running" : count > 1 ? `${count} tasks are still running` : "Agents are still working";
+  // From the menu bar the app is not in front.
+  app.focus({ steal: true });
   const opts = {
     type: "warning" as const,
     message,
@@ -221,35 +230,19 @@ async function askNativeQuitDialog(): Promise<QuitChoice> {
   return "cancel";
 }
 
-function askQuitChoice(): Promise<QuitChoice> {
-  if (pendingQuitPrompt) return pendingQuitPrompt;
-  pendingQuitPrompt = (async () => {
-    if (!isWindowLive()) {
-      return askNativeQuitDialog();
-    }
-    const choice = await new Promise<QuitChoice | null>((resolveChoice) => {
-      quitShownTimer = setTimeout(() => resolveQuitAnswer?.(null), QUIT_SHOWN_TIMEOUT_MS);
-      resolveQuitAnswer = (answer) => {
-        clearTimeout(quitShownTimer);
-        resolveQuitAnswer = null;
-        resolveChoice(answer);
-      };
-      sendToWindow(CH.appQuitRequest);
-    });
-    if (choice !== null) return choice;
-    return askNativeQuitDialog();
-  })().finally(() => {
-    pendingQuitPrompt = null;
-    resolveQuitAnswer = null;
-  });
-  return pendingQuitPrompt;
-}
+const quitPrompt = new QuitPrompt({
+  isWindowLive,
+  reveal: revealWindow,
+  sendQuestion: () => sendToWindow(CH.appQuitRequest),
+  askSystem: askNativeQuitDialog,
+  shownTimeoutMs: QUIT_SHOWN_TIMEOUT_MS,
+});
 
 async function handleCloseOrQuit(): Promise<void> {
   if (shuttingDown) return;
   if (coreSession?.hasRunningTasks()) {
-    const choice = await askQuitChoice();
-    if (choice === "cancel") return;
+    const choice = await quitPrompt.ask();
+    if (choice === null || choice === "cancel") return;
     if (choice === "keep") {
       appTray?.show();
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -267,10 +260,7 @@ async function handleCloseOrQuit(): Promise<void> {
 async function shutdownAndQuit(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
-  if (resolveQuitAnswer) {
-    resolveQuitAnswer("stop");
-    resolveQuitAnswer = null;
-  }
+  quitPrompt.answer("stop");
   appTray?.hide();
   if (mainWindow && !mainWindow.isDestroyed()) {
     forceClosing = true;
@@ -293,17 +283,23 @@ function registerIpc(session: Session): void {
   handleAction(CH.actionEdit, (id, changes) =>
     session.runAction((e) => e.edit(expectTaskId(id), expectTaskChanges(changes))),
   );
-  handleAction(CH.actionApprove, (id, note) =>
-    session.runAction((e) => e.approve(expectTaskId(id), expectOptionalString(note, "note", 4096))),
+  handleAction(CH.actionApprove, (id, expected, note) =>
+    session.runAction((e) =>
+      e.approve(expectTaskId(id), expectStatus(expected), expectOptionalString(note, "note", 4096)),
+    ),
   );
-  handleAction(CH.actionSendBack, (id, note, retry) =>
-    session.runAction((e) => e.sendBack(expectTaskId(id), expectString(note, "note", 65536), expectRetry(retry))),
+  handleAction(CH.actionSendBack, (id, expected, note, retry) =>
+    session.runAction((e) =>
+      e.sendBack(expectTaskId(id), expectStatus(expected), expectString(note, "note", 65536), expectRetry(retry)),
+    ),
   );
-  handleAction(CH.actionRequeue, (id, retry) =>
-    session.runAction((e) => e.requeue(expectTaskId(id), expectRetry(retry))),
+  handleAction(CH.actionRequeue, (id, expected, retry) =>
+    session.runAction((e) => e.requeue(expectTaskId(id), expectStatus(expected), expectRetry(retry))),
   );
-  handleAction(CH.actionCancel, (id, reason) =>
-    session.runAction((e) => e.cancel(expectTaskId(id), expectOptionalString(reason, "reason", 4096))),
+  handleAction(CH.actionCancel, (id, expected, reason) =>
+    session.runAction((e) =>
+      e.cancel(expectTaskId(id), expectStatus(expected), expectOptionalString(reason, "reason", 4096)),
+    ),
   );
   handleAction(CH.actionRemove, (id, options) =>
     session.runAction((e) => e.remove(expectTaskId(id), expectRemoveOptions(options))),
@@ -352,11 +348,16 @@ function registerIpc(session: Session): void {
   // Architect
   handle(CH.architectState, () => session.architectState());
   handle(CH.architectStart, (_event, size, goal) =>
-    session.architectStart(expectTermSize(size), expectOptionalString(goal, "goal", 65536)),
+    session.architectStart(expectTermSize(size), goal === undefined ? undefined : expectGoal(goal)),
   );
   handle(CH.architectStop, () => session.architectStop());
-  handleAction(CH.architectSendGoal, (text) => session.architectSendGoal(expectString(text, "goal", 65536)));
+  handleAction(CH.architectSendGoal, (text) => session.architectSendGoal(expectGoal(text)));
   handle(CH.architectHistory, () => session.architectHistory());
+  handle(CH.architectNudges, () => session.nudges());
+  handleAction(CH.architectAnswerNudge, (id, send) => {
+    if (typeof send !== "boolean") throw new ValidationError("send must be a boolean");
+    return session.answerNudge(expectPositiveInt(id, "message id", Number.MAX_SAFE_INTEGER), send);
+  });
 
   ipcMain.on(CH.architectWrite, (event, data: unknown) => {
     if (!trusted(event)) return;
@@ -415,14 +416,13 @@ function registerIpc(session: Session): void {
   });
 
   ipcMain.on(CH.appQuitShown, (event) => {
-    if (trusted(event)) clearTimeout(quitShownTimer);
+    if (trusted(event)) quitPrompt.shown();
   });
 
   ipcMain.on(CH.appAnswerQuit, (event, choice: unknown) => {
     if (!trusted(event)) return;
     try {
-      const parsed = expectQuitChoice(choice);
-      resolveQuitAnswer?.(parsed);
+      quitPrompt.answer(expectQuitChoice(choice));
     } catch {
       // Ignore invalid choice.
     }
@@ -502,6 +502,7 @@ app.whenReady().then(() => {
     onTeamEvent: (event) => sendToWindow(CH.teamOnEvent, event),
     onArchitectData: (chunk) => sendToWindow(CH.architectOnData, chunk),
     onArchitectState: (state) => sendToWindow(CH.architectOnState, state),
+    onNudges: (nudges) => sendToWindow(CH.architectOnNudges, nudges),
     onProjectOpen: (project) => sendToWindow(CH.projectsOnOpen, project),
   });
 

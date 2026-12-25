@@ -1,12 +1,13 @@
 // The window: the welcome screen or one open project, and the question before quitting.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ArchitectState, BoardState, Bridge, OpenProject, QuitChoice, Snapshot } from "../shared/types.ts";
+import type { BoardState, Bridge, OpenProject, QuitChoice, Snapshot } from "../shared/types.ts";
 import { focusKey, focusLost, focusSoon, keyOfActive } from "./components/focus.ts";
-import { useArchitect, useBoard, useLastLines, useTeam, useTheme } from "./components/hooks.ts";
+import { errorText, useArchitect, useBoard, useLastLines, useTeam, useTheme } from "./components/hooks.ts";
 import type { Theme } from "./components/hooks.ts";
 import { Who } from "./components/icons.tsx";
 import { OverlayProvider, useOverlays } from "./components/overlays.tsx";
 import { Banner, Rail } from "./components/rail.tsx";
+import { createTaskLock, TaskLockContext } from "./components/task-lock.ts";
 import { ShellContext } from "./context.ts";
 import type { OpenTask, Screen, Shell, Tab } from "./context.ts";
 import { isClaudeWorker } from "./lib/agents.ts";
@@ -33,24 +34,62 @@ export interface Start {
 export function App({ bridge, start = {} }: { bridge: Bridge; start?: Start }) {
   const [theme, setTheme] = useTheme(start.theme);
   const [project, setProject] = useState<OpenProject | null | undefined>(undefined);
-  const refresh = useCallback(() => void bridge.projects.current().then(setProject), []);
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+
+  const readProject = useCallback(() => {
+    setRetrying(true);
+    setProjectError(null);
+    return bridge.projects.current().then(
+      (next) => {
+        setProjectError(null);
+        setProject(next);
+      },
+      (error: unknown) => setProjectError(errorText(error)),
+    ).finally(() => setRetrying(false));
+  }, [bridge]);
 
   useEffect(() => {
     let heard = false;
+    let gone = false;
     const off = bridge.projects.onOpen((next) => {
       heard = true;
+      setProjectError(null);
       setProject(next);
     });
-    void bridge.projects.current().then((first) => { if (!heard) setProject(first); });
-    return off;
-  }, []);
+    void bridge.projects.current().then(
+      (first) => { if (!heard && !gone) setProject(first); },
+      (error: unknown) => { if (!heard && !gone) setProjectError(errorText(error)); },
+    );
+    return () => {
+      gone = true;
+      off();
+    };
+  }, [bridge]);
 
   return (
-    <OverlayProvider>
-      {project === undefined && <div className="loading drag" />}
-      {project === null && <Welcome bridge={bridge} onOpened={refresh} />}
+    <OverlayProvider resetKey={project?.path ?? null}>
+      {project === undefined && (
+        projectError ? (
+          <div className="loading drag" role="alert">
+            <div className="error-screen">
+              <h1>Could not load the project</h1>
+              <p className="wrap">{projectError}</p>
+              <div className="row">
+                <button type="button" className="btn primary" data-key="retry" disabled={retrying} onClick={() => void readProject()}>
+                  {retrying ? "Trying..." : "Try again"}
+                </button>
+                <button type="button" className="btn" data-key="reload" onClick={() => location.reload()}>
+                  Load again
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : <div className="loading drag" />
+      )}
+      {project === null && <Welcome bridge={bridge} onOpened={() => void readProject()} />}
       {project && (
-        <ProjectWindow key={project.path} bridge={bridge} start={start} theme={theme} setTheme={setTheme} onClosed={refresh} />
+        <ProjectWindow key={project.path} bridge={bridge} start={start} theme={theme} setTheme={setTheme} onClosed={() => void readProject()} />
       )}
       <QuitQuestion bridge={bridge} />
     </OverlayProvider>
@@ -59,12 +98,19 @@ export function App({ bridge, start = {} }: { bridge: Bridge; start?: Start }) {
 
 function QuitQuestion({ bridge }: { bridge: Bridge }) {
   const { confirm } = useOverlays();
+  const asking = useRef(false);
   useEffect(() => bridge.app.onQuitRequest(() => {
+    if (asking.current) return;
+    asking.current = true;
     const ask = (board: BoardState | null) => {
       const snapshot = board?.snapshot;
       const running = snapshot?.tasks.filter((t) => t.status === "running").sort(byQueueOrder) ?? [];
-      const answer = (choice: QuitChoice) => () => bridge.app.answerQuit(choice);
+      const answer = (choice: QuitChoice) => () => {
+        asking.current = false;
+        bridge.app.answerQuit(choice);
+      };
       confirm({
+        locked: true,
         title: running.length ? `${plural(running.length, "task is", "tasks are")} still running` : "Agents are still working",
         text: "Keep running: the window closes and the team works on, from the menu bar. Stop and requeue: the agents stop now and these tasks wait in the queue.",
         list: running.length > 0 && (
@@ -96,12 +142,54 @@ interface ProjectProps {
 }
 
 function ProjectWindow(props: ProjectProps) {
-  const [board] = useBoard(props.bridge);
+  const [board, setBoard] = useBoard(props.bridge);
+  const [busy, setBusy] = useState(false);
+  const [closeError, setCloseError] = useState("");
   const snapshot = board?.snapshot;
   if (!snapshot) {
+    if (board && (board.error || board.stale)) {
+      const retry = () => {
+        if (busy) return;
+        setBusy(true);
+        setCloseError("");
+        void props.bridge.board.current().then(
+          (next) => setBoard(next),
+          (error: unknown) => setBoard({ snapshot: null, stale: true, error: errorText(error) }),
+        ).finally(() => setBusy(false));
+      };
+      const changeProject = () => {
+        if (busy) return;
+        setBusy(true);
+        setCloseError("");
+        void props.bridge.projects.close().then(
+          (result) => {
+            if (result.ok) props.onClosed();
+            else setCloseError(result.message);
+          },
+          (error: unknown) => setCloseError(errorText(error)),
+        ).finally(() => setBusy(false));
+      };
+      return (
+        <div className="loading drag" role="alert">
+          <div className="error-screen">
+            <h1>The board could not be read</h1>
+            <p className="wrap">{board.error || "The engine did not answer."}</p>
+            {closeError && <p className="error wrap">{closeError}</p>}
+            <div className="row">
+              <button type="button" className="btn primary" data-key="retry" disabled={busy} onClick={retry}>
+                {busy ? "Trying..." : "Try again"}
+              </button>
+              <button type="button" className="btn" data-key="change-project" disabled={busy} onClick={changeProject}>
+                Change project
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="loading drag" role="status">
-        <p className="wrap">{board?.error ? `The board could not be read: ${board.error}` : "Reading the board..."}</p>
+        <p className="wrap">Reading the board...</p>
       </div>
     );
   }
@@ -111,7 +199,7 @@ function ProjectWindow(props: ProjectProps) {
 function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
   ProjectProps & { snapshot: Snapshot; stale: boolean }) {
   const [teamState] = useTeam(bridge);
-  const [architect, setArchitect] = useArchitect(bridge);
+  const [architect] = useArchitect(bridge);
   const lines = useLastLines(bridge, snapshot.agents);
   const { toast } = useOverlays();
   const [screen, setScreen] = useState<Screen>(start.screen ?? "team");
@@ -119,9 +207,18 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
   const [adding, setAdding] = useState(false);
   const [view, setView] = useState<BoardView>({ search: "", filter: "all", cancelled: false });
   const drafts = useMemo(() => new Map<string, unknown>(), []);
+  const taskLock = useMemo(() => createTaskLock(), []);
+  const prevSnapshot = useRef(snapshot);
   const opener = useRef<string | null>(null);
   const tasks = useRef(snapshot.tasks);
   tasks.current = snapshot.tasks;
+
+  useEffect(() => () => taskLock.clear(), [taskLock]);
+  useEffect(() => {
+    if (prevSnapshot.current === snapshot) return;
+    prevSnapshot.current = snapshot;
+    taskLock.onSnapshot();
+  }, [snapshot, taskLock]);
 
   const team = runState(teamState ?? { status: "off" }, snapshot.team);
   const openTask = open && snapshot.tasks.find((t) => t.id === open.id);
@@ -147,7 +244,6 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
     canWrite: !stale,
     team,
     architect,
-    applyArchitect: setArchitect,
     lines,
     theme,
     setTheme,
@@ -207,11 +303,13 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
   }, []);
 
   return (
-    <ShellContext.Provider value={shell}>
-      <Window screen={screen} view={view} setView={setView} go={go} />
-      {openTask && open && <Drawer key={open.id} task={openTask} open={open} />}
-      {adding && <NewTaskSheet onClose={() => setAdding(false)} />}
-    </ShellContext.Provider>
+    <TaskLockContext.Provider value={taskLock}>
+      <ShellContext.Provider value={shell}>
+        <Window screen={screen} view={view} setView={setView} go={go} />
+        {openTask && open && <Drawer key={open.id} task={openTask} open={open} />}
+        {adding && <NewTaskSheet onClose={() => setAdding(false)} />}
+      </ShellContext.Provider>
+    </TaskLockContext.Provider>
   );
 }
 

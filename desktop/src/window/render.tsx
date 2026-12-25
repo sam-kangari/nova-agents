@@ -7,6 +7,7 @@ import type { Start } from "./app.tsx";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/app.css";
+import "./styles/nudges.css";
 
 export function render(bridge: Bridge, start?: Start): void {
   createRoot(document.getElementById("app")!).render(

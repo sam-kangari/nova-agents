@@ -1,12 +1,13 @@
 // The Team screen: the architect, what needs you, and one card per agent.
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Agent, ArchitectState } from "../../shared/types.ts";
-import { useActions } from "../actions.tsx";
-import { useNow } from "../components/hooks.ts";
+import { focusKey } from "../components/focus.ts";
+import { errorText, useNow, useNudges } from "../components/hooks.ts";
 import { Bars, Icon, Mark, Pill } from "../components/icons.tsx";
 import type { IconName } from "../components/icons.tsx";
 import { useOverlays } from "../components/overlays.tsx";
+import { clearSentGoal, isArchitectError, restoreLostGoal } from "../components/task-lock.ts";
 import { TerminalPane } from "../components/terminal.tsx";
 import type { TerminalHandle } from "../components/terminal.tsx";
 import { useCalls, useShell } from "../context.ts";
@@ -61,12 +62,22 @@ function ArchitectPanel() {
   const { snapshot, bridge, team, architect: state } = shell;
   const { confirm } = useOverlays();
   const call = useCalls();
+  const [nudges] = useNudges(bridge);
   const terminal = useRef<TerminalHandle>(null);
   const input = useRef<HTMLInputElement>(null);
   const [goal, setGoal] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [nudgeBusy, setNudgeBusy] = useState(false);
+  const [nudgeError, setNudgeError] = useState("");
+  const [announcement, setAnnouncement] = useState("");
   const starting = useRef(false);
+  const focusOnRun = useRef(false);
+  const startedGoal = useRef<{ text: string; at: number } | null>(null);
+  const sawErrorDuringStart = useRef(false);
+  const nudgeWorking = useRef(false);
+  const nudgeShownAt = useRef(0);
+  const seenNudges = useRef<Set<number> | null>(null);
 
   const running = state?.status === "running";
   const elsewhere = !running && team.status === "busy" && team.owner === "tmux";
@@ -75,25 +86,101 @@ function ArchitectPanel() {
   const ref = /T-\d+/.exec(note);
   const referred = ref && snapshot.tasks.some((t) => t.id === ref[0]) ? ref : null;
   const provider = state?.status === "running" ? state.provider : snapshot.architect.provider;
+  const waitingNudges = nudges ?? [];
+  const currentNudge = waitingNudges[0] ?? null;
+  const moreNudges = Math.max(0, waitingNudges.length - 1);
 
-  /** The new state, or null when a start is already under way. */
+  useEffect(() => {
+    if (running && focusOnRun.current) {
+      focusOnRun.current = false;
+      terminal.current?.focus();
+    }
+  }, [running]);
+
+  useEffect(() => {
+    if (!state) return;
+    if (isArchitectError(state)) {
+      if (starting.current) sawErrorDuringStart.current = true;
+      focusOnRun.current = false;
+      const pending = startedGoal.current;
+      if (pending) {
+        startedGoal.current = null;
+        const now = Date.now();
+        setGoal((cur) => restoreLostGoal(cur, pending, state, now));
+      }
+    } else if (state.status === "off" || (state.status === "ended" && state.code === 0)) {
+      focusOnRun.current = false;
+      startedGoal.current = null;
+    }
+  }, [state]);
+
+  useEffect(() => {
+    setNudgeError("");
+    nudgeShownAt.current = Date.now();
+  }, [currentNudge?.id]);
+
+  useEffect(() => {
+    if (!nudges) return;
+    if (seenNudges.current === null) {
+      seenNudges.current = new Set(nudges.map((n) => n.id));
+      if (nudges.length > 0) {
+        const who = nudges[0]!.from || "An agent";
+        setAnnouncement(nudges.length > 1
+          ? `${who} has a message for the architect. ${nudges.length} waiting.`
+          : `${who} has a message for the architect.`);
+      }
+      return;
+    }
+    const fresh = nudges.filter((n) => !seenNudges.current!.has(n.id));
+    for (const n of nudges) seenNudges.current.add(n.id);
+    if (fresh.length > 0) {
+      const who = fresh.at(-1)!.from || "An agent";
+      setAnnouncement(nudges.length > 1
+        ? `${who} has a message for the architect. ${nudges.length} waiting.`
+        : `${who} has a message for the architect.`);
+    } else if (!nudges.length) {
+      setAnnouncement("");
+    }
+  }, [nudges]);
+
+  const leaveTerminal = () => {
+    const field = input.current;
+    if (field && !field.disabled && field.getClientRects().length) {
+      field.focus();
+      return;
+    }
+    for (const key of ["arch-start", "arch-stop", "nav-team"]) {
+      if (focusKey(key)) return;
+    }
+    document.getElementById("main")?.focus();
+  };
+
+  /** Starts the CLI. Returns its answer, or null when a start is already under way or threw. */
   async function start(first?: string): Promise<ArchitectState | null> {
     if (starting.current) return null;
     starting.current = true;
+    sawErrorDuringStart.current = false;
+    focusOnRun.current = true;
+    startedGoal.current = first ? { text: first, at: Date.now() } : null;
     setBusy(true);
     setError("");
     terminal.current!.reset();
-    let next: ArchitectState;
     try {
-      next = await bridge.architect.start(terminal.current!.size(), first);
+      const next = await bridge.architect.start(terminal.current!.size(), first);
+      if (next.status !== "running") {
+        focusOnRun.current = false;
+        startedGoal.current = null;
+      }
+      return next;
     } catch (failure) {
-      next = { status: "failed", message: (failure as Error).message };
+      focusOnRun.current = false;
+      startedGoal.current = null;
+      setError(errorText(failure));
+      return null;
+    } finally {
+      starting.current = false;
+      setBusy(false);
     }
-    shell.applyArchitect(next);
-    starting.current = false;
-    setBusy(false);
-    if (next.status === "running") terminal.current?.focus();
-    return next;
   }
 
   async function send(event: FormEvent) {
@@ -101,16 +188,38 @@ function ArchitectPanel() {
     const text = goal.trim();
     if (!text || busy || elsewhere) return;
     if (running) {
+      startedGoal.current = null;
       const result = await call("goal", () => bridge.architect.sendGoal(text));
       if (!result) return;
       if (result.ok) {
-        setGoal("");
+        setGoal((cur) => clearSentGoal(cur, text));
         setError("");
       } else setError(plainError(result));
     } else {
       const next = await start(text);
-      if (next?.status === "running") setGoal("");
-      else if (next) setError("The architect did not start. Your goal is still here.");
+      if (next?.status === "running" && !sawErrorDuringStart.current) {
+        setGoal((cur) => clearSentGoal(cur, text));
+      } else if (next) {
+        setError("The architect did not start. Your goal is still here.");
+      }
+    }
+  }
+
+  async function answerNudge(id: number, sendToCli: boolean) {
+    // The next message comes up under the same buttons: a double click must not answer it unread.
+    if (nudgeWorking.current || Date.now() - nudgeShownAt.current < 700) return;
+    if (sendToCli && !running) return;
+    nudgeWorking.current = true;
+    setNudgeBusy(true);
+    setNudgeError("");
+    try {
+      const result = await bridge.architect.answerNudge(id, sendToCli);
+      if (!result.ok) setNudgeError(plainError(result));
+    } catch (failure) {
+      setNudgeError(errorText(failure));
+    } finally {
+      nudgeWorking.current = false;
+      setNudgeBusy(false);
     }
   }
 
@@ -123,7 +232,7 @@ function ArchitectPanel() {
         {
           label: "Stop architect",
           cls: "danger solid",
-          run: () => void bridge.architect.stop().then(shell.applyArchitect, (e: Error) => setError(e.message)),
+          run: () => void bridge.architect.stop().catch((e: Error) => setError(e.message)),
         },
       ],
     });
@@ -154,7 +263,7 @@ function ArchitectPanel() {
       </div>
       <div className="term" role="group" aria-label="Architect command line">
         <TerminalPane ref={terminal} bridge={bridge} running={running} theme={shell.theme}
-          onLeave={() => input.current?.focus()} />
+          onLeave={leaveTerminal} />
         {elsewhere ? (
           <Cover icon="terminal" title="The architect is open in your terminal" text="Talk to it there." />
         ) : (!state || state.status === "off") && (
@@ -179,6 +288,24 @@ function ArchitectPanel() {
           <button type="button" className="btn primary" data-key="arch-start" disabled={busy} onClick={() => void start()}>
             {busy ? "Starting..." : "Start again"}
           </button>
+        </div>
+      )}
+      <div className="sr" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
+      {currentNudge && (
+        <div className="nudges" role="region" aria-label="Message for the architect">
+          <div className="nudge-head">
+            <span className="nudge-from clip">
+              {currentNudge.from || "An agent"} has a message for the architect
+            </span>
+            {moreNudges > 0 && <span className="nudge-more">and {moreNudges} more</span>}
+            <span className="grow" />
+            <button type="button" className="btn small quiet" data-key="nudge-dismiss" disabled={nudgeBusy}
+              onClick={() => void answerNudge(currentNudge.id, false)}>Dismiss</button>
+            <button type="button" className="btn small primary" data-key="nudge-send" disabled={!running || nudgeBusy}
+              onClick={() => void answerNudge(currentNudge.id, true)}>Send</button>
+          </div>
+          <div className="nudge-text" tabIndex={0} aria-label="Message text">{currentNudge.text}</div>
+          {nudgeError && <p className="error wrap" role="alert">{nudgeError}</p>}
         </div>
       )}
       <form className="goal" onSubmit={send}>

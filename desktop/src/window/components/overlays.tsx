@@ -5,14 +5,17 @@ import type { Agent } from "../../shared/types.ts";
 import { focusKey } from "./focus.ts";
 import { Icon, Mark } from "./icons.tsx";
 import type { IconName } from "./icons.tsx";
+import { replaceAlert } from "./task-lock.ts";
 
 export interface AlertSpec {
   title: string;
   text: string;
   list?: ReactNode;
   actions: { label: string; cls?: string; focus?: boolean; run?: () => void }[];
-  /** Called when it is closed with Escape. */
+  /** Called when it is closed with Escape or replaced by another question. */
   onCancel?: () => void;
+  /** Keeps the question on top until answered, so nothing can replace or hide it. */
+  locked?: boolean;
 }
 
 export type MenuItem =
@@ -58,18 +61,51 @@ const StackContext = createContext<Stack | null>(null);
 
 export const useOverlays = (): Overlays => useContext(OverlayContext)!;
 
-export function OverlayProvider({ children }: { children: ReactNode }) {
+export function OverlayProvider({ children, resetKey }: { children: ReactNode; resetKey?: string | null }) {
   const [dialogs, setDialogs] = useState<string[]>([]);
   const [toast, setToast] = useState<Toast | null>(null);
   const [alert, setAlert] = useState<(AlertSpec & { id: number }) | null>(null);
   const [menu, setMenu] = useState<MenuSpec | null>(null);
+  const alertRef = useRef<(AlertSpec & { id: number }) | null>(null);
+  const lastReset = useRef(resetKey);
   const count = useRef(0);
 
   const api = useMemo<Overlays>(() => ({
     toast: (text, options) => setToast({ ...options, text, id: ++count.current }),
-    confirm: (spec) => setAlert(spec ? { ...spec, id: ++count.current } : null),
-    menu: setMenu,
+    confirm(spec) {
+      const next = spec ? { ...spec, id: ++count.current } : null;
+      const { active, cancelled } = replaceAlert(alertRef.current, next);
+      if (active !== alertRef.current) {
+        alertRef.current = active;
+        setAlert(active);
+        if (active) setMenu(null);
+      }
+      cancelled?.onCancel?.();
+    },
+    menu(spec) {
+      if (spec && alertRef.current?.locked) return;
+      setMenu(spec);
+    },
   }), []);
+
+  useEffect(() => {
+    if (lastReset.current === resetKey) return;
+    lastReset.current = resetKey;
+    setToast(null);
+    setMenu(null);
+    const { active, cancelled } = replaceAlert(alertRef.current, null);
+    if (active !== alertRef.current) {
+      alertRef.current = active;
+      setAlert(active);
+    }
+    cancelled?.onCancel?.();
+  }, [resetKey]);
+
+  const closeAlert = useCallback((id: number) => {
+    if (alertRef.current?.id !== id) return;
+    alertRef.current = null;
+    setAlert(null);
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -87,7 +123,7 @@ export function OverlayProvider({ children }: { children: ReactNode }) {
       <StackContext.Provider value={stack}>
         {children}
         {menu && <Menu spec={menu} onClose={() => setMenu(null)} />}
-        {alert && <Alert key={alert.id} spec={alert} onClose={() => setAlert(null)} />}
+        {alert && <Alert key={alert.id} spec={alert} onClose={() => closeAlert(alert.id)} />}
         <ToastOutlet host="root" />
       </StackContext.Provider>
     </OverlayContext.Provider>
@@ -175,6 +211,13 @@ export function Modal(props: ModalProps) {
 }
 
 function Alert({ spec, onClose }: { spec: AlertSpec; onClose: () => void }) {
+  const answered = useRef(false);
+  const finish = (run?: () => void) => {
+    if (answered.current) return;
+    answered.current = true;
+    onClose();
+    run?.();
+  };
   let focused = spec.actions.findIndex((a) => a.focus);
   if (focused < 0) focused = Math.max(0, spec.actions.findIndex((a) => !a.run));
   return (
@@ -183,10 +226,7 @@ function Alert({ spec, onClose }: { spec: AlertSpec; onClose: () => void }) {
       labelledBy="alert-title"
       describedBy="alert-text"
       initialFocus={`[data-key="alert-${focused}"]`}
-      onClose={() => {
-        onClose();
-        spec.onCancel?.();
-      }}
+      onClose={() => finish(spec.onCancel)}
     >
       <div className="alert-body">
         <h2 id="alert-title">{spec.title}</h2>
@@ -195,7 +235,7 @@ function Alert({ spec, onClose }: { spec: AlertSpec; onClose: () => void }) {
         <div className="alert-actions">
           {spec.actions.map((action, i) => (
             <button type="button" key={action.label} className={`btn ${action.cls ?? ""}`} data-key={`alert-${i}`}
-              onClick={() => { onClose(); action.run?.(); }}>
+              onClick={() => finish(action.run)}>
               {action.label}
             </button>
           ))}

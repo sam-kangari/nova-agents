@@ -44,6 +44,17 @@ test("a very long diff is cut and says how much", () => {
   assert.equal(diff.files[0]!.added, 10);
 });
 
+test("files past the limit are counted, not shown empty", () => {
+  const file = (name: string) => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -0,0 +1,2 @@\n+x\n+y\n`;
+  const diff = parseDiff(file("a") + file("b") + file("c"), 3);
+  assert.deepEqual(diff.files.map((f) => [f.path, f.lines.length]), [["a", 3]]);
+  assert.equal(diff.hiddenFiles, 2);
+  assert.equal(diff.hidden, 6);
+  // Without git lines each file is still counted on its own.
+  const plain = (name: string) => `--- a/${name}\n+++ b/${name}\n@@ -0,0 +1 @@\n+x\n`;
+  assert.equal(parseDiff(plain("a") + plain("b") + plain("c"), 2).hiddenFiles, 2);
+});
+
 test("nothing gives no files", () => {
-  assert.deepEqual(parseDiff(""), { files: [], hidden: 0 });
+  assert.deepEqual(parseDiff(""), { files: [], hidden: 0, hiddenFiles: 0 });
 });

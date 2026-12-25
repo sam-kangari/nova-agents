@@ -3,6 +3,7 @@ import { useRef } from "react";
 import type { Effort, Result, Task } from "../shared/types.ts";
 import { Who } from "./components/icons.tsx";
 import { useOverlays } from "./components/overlays.tsx";
+import { OFFLINE_MESSAGE, runTaskAction, useTaskLock } from "./components/task-lock.ts";
 import { useCalls, useShell } from "./context.ts";
 import { agentName, OFF_IN_APP_TASK } from "./lib/agents.ts";
 import { dependentsIn, plainError } from "./lib/errors.ts";
@@ -14,12 +15,17 @@ export function useActions() {
   const shell = useShell();
   const { toast, confirm } = useOverlays();
   const call = useCalls();
+  const taskLock = useTaskLock();
   // Questions are answered later, when the board may have moved on.
   const fresh = useRef(shell);
   fresh.current = shell;
 
   /** Runs a change and says how it went. */
   async function change(key: string, run: () => Promise<Result>, done?: string): Promise<boolean> {
+    if (!fresh.current.canWrite) {
+      toast(OFFLINE_MESSAGE, { bad: true });
+      return false;
+    }
     const result = await call(key, run);
     if (!result) return false;
     if (!result.ok) toast(plainError(result), { bad: true });
@@ -27,15 +33,37 @@ export function useActions() {
     return result.ok;
   }
 
+  /** Runs a change on one task and locks its buttons after success until a newer snapshot arrives. */
+  async function changeTask(taskId: string, run: () => Promise<Result>, done?: string): Promise<boolean> {
+    const outcome = await runTaskAction(taskId, fresh.current.canWrite, taskLock, run);
+    if (outcome.kind === "offline") {
+      toast(OFFLINE_MESSAGE, { bad: true });
+      return false;
+    }
+    if (outcome.kind === "locked") return false;
+    if (outcome.kind === "failed") {
+      toast(plainError(outcome.result), { bad: true });
+      return false;
+    }
+    if (done) toast(done);
+    return true;
+  }
+
   const { bridge } = shell;
   const act = bridge.actions;
 
   async function remove(task: Task, force = false): Promise<void> {
-    const result = await call(`remove ${task.id}`, () => act.remove(task.id, force ? { force } : undefined));
-    if (!result) return;
-    if (!result.ok) {
-      const waiting = dependentsIn(result.message);
-      if (!waiting || force) return toast(plainError(result), { bad: true });
+    const outcome = await runTaskAction(
+      task.id,
+      fresh.current.canWrite,
+      taskLock,
+      () => act.remove(task.id, force ? { force } : undefined),
+    );
+    if (outcome.kind === "offline") return toast(OFFLINE_MESSAGE, { bad: true });
+    if (outcome.kind === "locked") return;
+    if (outcome.kind === "failed") {
+      const waiting = dependentsIn(outcome.result.message);
+      if (!waiting || force) return toast(plainError(outcome.result), { bad: true });
       return confirm({
         title: `Remove ${task.id}?`,
         text: `${waiting.join(", ")} ${waiting.length === 1 ? "waits" : "wait"} for it. Removing it also drops that link, and Undo does not bring the link back.`,
@@ -55,13 +83,21 @@ export function useActions() {
     remove,
     change,
 
-    approve: (task: Task) => change(`approve ${task.id}`, () => act.approve(task.id), `Approved ${task.id}`),
+    approve(task: Task) {
+      const expected = task.status;
+      return changeTask(task.id, () => act.approve(task.id, expected), `Approved ${task.id}`);
+    },
 
-    requeue: (task: Task) =>
-      change(`requeue ${task.id}`, () => act.requeue(task.id), `${task.id} is in the queue again`),
+    requeue(task: Task) {
+      const expected = task.status;
+      return changeTask(task.id, () => act.requeue(task.id, expected), `${task.id} is in the queue again`);
+    },
 
     askStop(task: Task) {
-      const running = task.status === "running";
+      if (!fresh.current.canWrite) return toast(OFFLINE_MESSAGE, { bad: true });
+      if (taskLock.isLocked(task.id)) return;
+      const expected = task.status;
+      const running = expected === "running";
       confirm({
         title: `${running ? "Stop" : "Cancel"} ${task.id}?`,
         text: running
@@ -72,7 +108,7 @@ export function useActions() {
           {
             label: running ? "Stop task" : "Cancel task",
             cls: "danger solid",
-            run: () => void change(`cancel ${task.id}`, () => act.cancel(task.id),
+            run: () => void changeTask(task.id, () => act.cancel(task.id, expected),
               `${running ? "Stopped" : "Cancelled"} ${task.id}`),
           },
         ],
@@ -82,19 +118,20 @@ export function useActions() {
     setEffort: (task: Task, effort: Effort) =>
       task.effort === effort
         ? Promise.resolve(true)
-        : change(`effort ${task.id}`, () => act.edit(task.id, { effort }), `${task.id} effort is ${capital(effort)}`),
+        : changeTask(task.id, () => act.edit(task.id, { effort }), `${task.id} effort is ${capital(effort)}`),
 
     assign(task: Task, to: string) {
       if (task.to === to) return;
       if (fresh.current.offInApp(fresh.current.snapshot.agents.find((a) => a.id === to))) {
         return toast(OFF_IN_APP_TASK, { bad: true });
       }
-      void change(`assign ${task.id}`, () => act.edit(task.id, { to }),
+      void changeTask(task.id, () => act.edit(task.id, { to }),
         `${task.id} now goes to ${to === "any" ? "any agent" : agentName(to)}`);
     },
 
     async move(id: string, place: Place | null) {
       if (!place) return;
+      if (!fresh.current.canWrite) return toast(OFFLINE_MESSAGE, { bad: true });
       const tasks = fresh.current.snapshot.tasks;
       const anchor = tasks.find((t) => t.id === ("before" in place ? place.before : place.after));
       const moved = tasks.find((t) => t.id === id);
@@ -103,7 +140,19 @@ export function useActions() {
       const priority = moved.priority === anchor.priority ? ""
         : `, with ${["", "high", "normal", "low"][anchor.priority]} priority`;
       // One move at a time: the next is worked out from the order this one leaves.
-      await change("move", () => act.move(id, place), `${id} is now number ${ids.indexOf(id) + 1} in the queue${priority}`);
+      if (!taskLock.begin(id)) return;
+      const result = await call("move", () => act.move(id, place));
+      if (!result) {
+        taskLock.fail(id);
+        return;
+      }
+      if (!result.ok) {
+        taskLock.fail(id);
+        toast(plainError(result), { bad: true });
+        return;
+      }
+      taskLock.succeed(id);
+      toast(`${id} is now number ${ids.indexOf(id) + 1} in the queue${priority}`);
     },
 
     startTeam() {

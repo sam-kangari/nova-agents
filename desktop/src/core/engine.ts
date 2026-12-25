@@ -15,6 +15,7 @@ import type {
   NewTask,
   Result,
   Retry,
+  Status,
   TaskChanges,
 } from "../shared/types.ts";
 import { runProcess } from "./process.ts";
@@ -25,6 +26,7 @@ const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
 const EFFORTS = ["low", "medium", "high"];
 const RUN_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"];
 const PROVIDERS = ["claude", "codex", "gemini"];
+const STATUSES = ["queued", "running", "review", "blocked", "done", "failed", "cancelled"];
 const LOCAL_AGENT_TYPES = ["ollama", "lmstudio"];
 const CONFIG_KEYS = ["dashboard.motion", "dashboard.agents", "worker.poll", "worker.timeout_min"];
 
@@ -66,6 +68,9 @@ const model = (value: string) => {
   check(value === "" || MODEL.test(value), `not a model name: ${value}`);
   return value;
 };
+
+/** The engine refuses the change when the task no longer has this status. */
+const ifStatus = (expected: Status) => `--if-status=${oneOf(expected, STATUSES, "a status")}`;
 
 const list = (values: string[], what: string) => {
   check(Array.isArray(values), `${what} must be a list`);
@@ -171,23 +176,27 @@ export class Engine implements Actions {
     });
   }
 
-  approve(id: string, note?: string): Promise<Result> {
-    return this.action(() => ({ args: ["approve", taskId(id), ...(note ? [`--note=${note}`] : [])] }));
+  approve(id: string, expected: Status, note?: string): Promise<Result> {
+    return this.action(() => ({
+      args: ["approve", taskId(id), ifStatus(expected), ...(note ? [`--note=${note}`] : [])],
+    }));
   }
 
-  sendBack(id: string, note: string, retry: Retry = {}): Promise<Result> {
+  sendBack(id: string, expected: Status, note: string, retry: Retry = {}): Promise<Result> {
     return this.action(() => {
       check(typeof note === "string" && note.trim() !== "", "say what should change");
-      return { args: ["reject", taskId(id), `--note=${note}`, ...retryOptions(retry)] };
+      return { args: ["reject", taskId(id), ifStatus(expected), `--note=${note}`, ...retryOptions(retry)] };
     });
   }
 
-  requeue(id: string, retry: Retry = {}): Promise<Result> {
-    return this.action(() => ({ args: ["requeue", taskId(id), ...retryOptions(retry)] }));
+  requeue(id: string, expected: Status, retry: Retry = {}): Promise<Result> {
+    return this.action(() => ({ args: ["requeue", taskId(id), ifStatus(expected), ...retryOptions(retry)] }));
   }
 
-  cancel(id: string, reason?: string): Promise<Result> {
-    return this.action(() => ({ args: ["cancel", taskId(id), ...(reason ? [`--reason=${reason}`] : [])] }));
+  cancel(id: string, expected: Status, reason?: string): Promise<Result> {
+    return this.action(() => ({
+      args: ["cancel", taskId(id), ifStatus(expected), ...(reason ? [`--reason=${reason}`] : [])],
+    }));
   }
 
   remove(id: string, options: { force?: boolean } = {}): Promise<Result> {

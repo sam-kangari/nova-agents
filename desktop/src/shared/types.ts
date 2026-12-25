@@ -194,10 +194,14 @@ export type ArchitectChoice =
 export interface Actions {
   add(task: NewTask): Promise<Result>;
   edit(id: string, changes: TaskChanges): Promise<Result>;
-  approve(id: string, note?: string): Promise<Result>;
-  sendBack(id: string, note: string, retry?: Retry): Promise<Result>;
-  requeue(id: string, retry?: Retry): Promise<Result>;
-  cancel(id: string, reason?: string): Promise<Result>;
+  /**
+   * `expected` is the status the person saw. If the task has another one by now,
+   * nothing changes and the result says so.
+   */
+  approve(id: string, expected: Status, note?: string): Promise<Result>;
+  sendBack(id: string, expected: Status, note: string, retry?: Retry): Promise<Result>;
+  requeue(id: string, expected: Status, retry?: Retry): Promise<Result>;
+  cancel(id: string, expected: Status, reason?: string): Promise<Result>;
   remove(id: string, options?: { force?: boolean }): Promise<Result>;
   restore(id: string): Promise<Result>;
   setModel(agent: string, effort: Effort, change: ModelChange): Promise<Result>;
@@ -254,6 +258,14 @@ export type ArchitectState =
   | { status: "ended"; code: number }
   | { status: "failed"; message: string };
 
+/** Something an agent or a script wants to tell the architect. It waits for the person to send it. */
+export interface ArchitectNudge {
+  id: number;
+  /** Who says it wrote this. Not proven. */
+  from: string;
+  text: string;
+}
+
 export interface TaskChangesView {
   /** A best guess: the uncommitted git changes inside the task's files. */
   diff: string;
@@ -274,8 +286,7 @@ type Listen<T> = (listener: (value: T) => void) => () => void;
 
 /**
  * What the window can call and listen to, as `window.nova`. The main process
- * checks every value again. Nudges stay in the main process, which types them
- * into the terminal while this app runs the team.
+ * checks every value again.
  */
 export interface Bridge {
   actions: Actions;
@@ -293,12 +304,18 @@ export interface Bridge {
   };
   architect: {
     state(): Promise<ArchitectState>;
-    /** Starts the chosen CLI, with a first goal if there is one. */
+    /**
+     * Starts the chosen CLI, with a first goal if there is one. The CLI can end
+     * at once, so `onState` is what counts and not the answer.
+     */
     start(size: { cols: number; rows: number }, goal?: string): Promise<ArchitectState>;
     stop(): Promise<ArchitectState>;
     /** Pastes the text into the running CLI and presses Enter. */
     sendGoal(text: string): Promise<Result>;
-    /** What the terminal printed so far, for a window that was opened again. */
+    /**
+     * What the terminal printed so far. `onData` is silent until this is called,
+     * and then brings exactly what comes after the returned text.
+     */
     history(): Promise<string>;
     write(data: string): void;
     resize(cols: number, rows: number): void;
@@ -306,6 +323,11 @@ export interface Bridge {
     drawn(characters: number): void;
     onData: Listen<string>;
     onState: Listen<ArchitectState>;
+    /** Messages waiting for the person, oldest first. Never typed into the CLI on their own. */
+    nudges(): Promise<ArchitectNudge[]>;
+    onNudges: Listen<ArchitectNudge[]>;
+    /** Sends one to the CLI, or drops it. It stays in the list when sending fails. */
+    answerNudge(id: number, send: boolean): Promise<Result>;
   };
   task: {
     /** The newest part of the task's log. */

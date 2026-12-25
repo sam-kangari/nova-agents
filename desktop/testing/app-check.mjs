@@ -385,9 +385,14 @@ try {
     const log = await app1.js(`window.nova.task.log(${JSON.stringify(taskId)})`);
     assert.match(log.text, /worker running on task/);
 
-    const approved = await app1.js(`window.nova.actions.approve(${JSON.stringify(taskId)}, 'verified')`);
+    const approved = await app1.js(`window.nova.actions.approve(${JSON.stringify(taskId)}, 'review', 'verified')`);
     assert.equal(approved.ok, true, approved.ok ? "" : approved.message);
     await app1.waitTaskStatus(taskId, "done");
+
+    // A second click that still thinks the task is in review changes nothing.
+    const stale = await app1.js(`window.nova.actions.cancel(${JSON.stringify(taskId)}, 'review')`);
+    assert.equal(stale.ok, false);
+    assert.match(stale.message, /is now done, so nothing was changed/);
   });
 
   await step("architect terminal in/out, goal paste, and resize", async () => {
@@ -414,6 +419,17 @@ try {
     const rawLog = readFileSync(f1.archLog, "utf8");
     assert.ok(rawLog.includes("\x1b[200~ship[31m feature\t1\x1b[201~"), "expected bracketed paste with ESC stripped");
 
+    // A goal that is too long is refused and the running architect is left alone.
+    const tooLong = await app1.js(
+      "window.nova.architect.start({ cols: 80, rows: 24 }, 'x'.repeat(70000)).then(() => 'started', (e) => e.message)",
+    );
+    assert.equal(tooLong, "The goal is too long. Keep it under 65,536 characters.");
+    const longSend = await app1.js("window.nova.architect.sendGoal('x'.repeat(70000))");
+    assert.equal(longSend.ok, false);
+    assert.match(longSend.message, /too long/);
+    assert.equal((await app1.js("window.nova.architect.state()")).status, "running");
+    assert.match(await app1.js("window.nova.architect.history()"), /ARCH_ECHO:hello-terminal/);
+
     await app1.js("window.nova.architect.resize(112, 34)");
     await sleep(150);
     await app1.js("window.nova.architect.write('CHECK_SIZE\\r')");
@@ -421,6 +437,37 @@ try {
       const h = await app1.js("window.nova.architect.history()");
       return h.includes("TTY_SIZE:34 112");
     });
+  });
+
+  await step("nudges wait in the app until they are sent or dismissed", async () => {
+    const nudge = (text) =>
+      execFileSync(join(f1.engineHome, "bin", "orch"), ["nudge", "architect", text], {
+        env: { ...f1.env, ORCH_HOME: f1.engineHome, ORCH_AGENT: "codex" },
+      });
+    const waiting = (text) =>
+      until(`nudge "${text}"`, async () =>
+        (await app1.js("window.nova.architect.nudges()")).find((n) => n.text === text),
+      );
+    const typed = () => readFileSync(f1.archLog, "utf8");
+
+    nudge("!first nudge");
+    const first = await waiting("!first nudge");
+    assert.equal(first.from, "codex");
+    // Longer than the old pause before a nudge was typed on its own.
+    await sleep(3500);
+    assert.equal(typed().includes("first nudge"), false, "a nudge must not be typed on its own");
+
+    const sent = await app1.js(`window.nova.architect.answerNudge(${first.id}, true)`);
+    assert.equal(sent.ok, true, sent.ok ? "" : sent.message);
+    await until("nudge delivered", () => typed().includes("\x1b[200~[message from codex] !first nudge\x1b[201~"));
+
+    nudge("second nudge");
+    const second = await waiting("second nudge");
+    const dropped = await app1.js(`window.nova.architect.answerNudge(${second.id}, false)`);
+    assert.equal(dropped.ok, true);
+    assert.deepEqual(await app1.js("window.nova.architect.nudges()"), []);
+    await sleep(500);
+    assert.equal(typed().includes("second nudge"), false, "a dismissed nudge is never typed");
   });
 
   await step("a crashed page starts again and the architect keeps running", async () => {
@@ -433,6 +480,13 @@ try {
       return (await app1.js("window.nova.architect.history()")).includes("ARCH_READY");
     });
     assert.equal((await app1.js("window.nova.architect.state()")).status, "running");
+
+    // Output reaches the new page as it comes, after it has asked for the history.
+    await app1.js(
+      "window.__seen = ''; window.nova.architect.onData((t) => (window.__seen += t)); window.nova.architect.history()",
+    );
+    await app1.js("window.nova.architect.write('after-crash\\r')");
+    await until("live output after the crash", () => app1.js("window.__seen.includes('ARCH_ECHO:after-crash')"));
   });
 
   await step("quit cancel keeps window and task running; keep closes window into tray; SIGTERM stops everything", async () => {
@@ -474,8 +528,9 @@ try {
   const f2 = createTempProject("run2");
   const app2 = await launchTestApp(f2);
   await step("quit stop stops team, architect, requeues task, and leaves nothing running", async () => {
-    const opened = await app2.js(`window.nova.projects.open(${JSON.stringify(f2.project)})`);
-    assert.equal(opened.ok, true);
+    const open = `window.nova.projects.open(${JSON.stringify(f2.project)})`;
+    const opened = await app2.js(`Promise.all([${open}, ${open}])`);
+    assert.deepEqual(opened.map((r) => r.ok), [true, false], "one open at a time");
     await until("board snapshot", async () => Boolean((await app2.js("window.nova.board.current()"))?.snapshot));
     const ts = await app2.js("window.nova.team.start()");
     assert.equal(ts.status, "running");
@@ -498,6 +553,37 @@ try {
     // Task was requeued when the team stopped.
     const taskJson = JSON.parse(readFileSync(join(f2.engineHome, "state", "tasks", `${taskId}.json`), "utf8"));
     assert.equal(taskJson.status, "queued");
+  });
+
+  // --- Third run: a question that stays unanswered ---
+  const f3 = createTempProject("run3");
+  const app3 = await launchTestApp(f3);
+  await step("a second quit leaves an unanswered question to the system dialog", async () => {
+    assert.equal((await app3.js(`window.nova.projects.open(${JSON.stringify(f3.project)})`)).ok, true);
+    assert.equal((await app3.js("window.nova.team.start()")).status, "running");
+    f3.setMode("sleep");
+    const added = await app3.js(`window.nova.actions.add({ title: 'Held task', to: 'codex', body: 'Wait' })`);
+    assert.equal(added.ok, true);
+    await app3.waitTaskStatus(/T-\d+/.exec(added.stdout)[0], "running");
+
+    const question = `Array.from(document.querySelectorAll("dialog[open] button")).find((b) => b.textContent.trim() === "Keep running")`;
+    app3.cdp("Browser.close").catch(() => {});
+    await until("quit question", () => app3.js(`Boolean(${question})`));
+    await sleep(300);
+    // A system dialog appears now. It cannot be clicked from here.
+    app3.cdp("Browser.close").catch(() => {});
+    await sleep(700);
+    // The answer from the window no longer counts, so the window stays.
+    await app3.js(`void setTimeout(() => ${question}.click(), 20)`);
+    await sleep(700);
+    assert.equal(app3.isOpen(), true, "the window must stay while the system dialog asks");
+    assert.equal(alive(app3.child.pid), true);
+
+    const procs = processTree(app3.child.pid);
+    app3.child.kill("SIGTERM");
+    await until("app3 exit on SIGTERM", () => app3.child.exitCode !== null || app3.child.signalCode !== null);
+    await until("no app3 processes left", () => survivors(procs).length === 0, 10000);
+    await until("no fake CLI processes left", () => f3.trackedCliPids().every((pid) => !alive(pid)), 10000);
   });
 
   // --- Release build checks ---

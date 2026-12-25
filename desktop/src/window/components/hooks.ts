@@ -1,10 +1,25 @@
 // What the window hears from the bridge, and the clock.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Agent, ArchitectState, Bridge, BoardState, TeamState } from "../../shared/types.ts";
+import type { Agent, ArchitectNudge, ArchitectState, Bridge, BoardState, TeamState } from "../../shared/types.ts";
 import { plainLine } from "../lib/log.ts";
 
+const MAX_LAST_LINE = 240;
+
+export function errorText(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : String(error || "Unknown error");
+}
+
+export function trimLastLine(text: string): string {
+  const line = plainLine(text).trim();
+  return line.length > MAX_LAST_LINE ? line.slice(0, MAX_LAST_LINE) : line;
+}
+
 /** Reads a value once and then follows its changes. A change that comes first wins. */
-function useFollowed<T>(read: () => Promise<T>, listen: (listener: (value: T) => void) => () => void) {
+function useFollowed<T>(
+  read: () => Promise<T>,
+  listen: (listener: (value: T) => void) => () => void,
+  onError: (error: unknown) => T,
+) {
   const [value, setValue] = useState<T | null>(null);
   useEffect(() => {
     let heard = false;
@@ -15,7 +30,9 @@ function useFollowed<T>(read: () => Promise<T>, listen: (listener: (value: T) =>
     });
     read().then((first) => {
       if (!heard && !gone) setValue(() => first);
-    }, (error: unknown) => console.error(error));
+    }, (error: unknown) => {
+      if (!heard && !gone) setValue(() => onError(error));
+    });
     return () => {
       gone = true;
       off();
@@ -24,10 +41,20 @@ function useFollowed<T>(read: () => Promise<T>, listen: (listener: (value: T) =>
   return [value, setValue] as const;
 }
 
-export const useBoard = (bridge: Bridge) => useFollowed<BoardState>(bridge.board.current, bridge.board.onChange);
-export const useTeam = (bridge: Bridge) => useFollowed<TeamState>(bridge.team.state, bridge.team.onState);
+export const useBoard = (bridge: Bridge) =>
+  useFollowed<BoardState>(bridge.board.current, bridge.board.onChange, (error) => ({
+    snapshot: null, stale: true, error: errorText(error),
+  }));
+export const useTeam = (bridge: Bridge) =>
+  useFollowed<TeamState>(bridge.team.state, bridge.team.onState, (error) => ({
+    status: "failed", message: errorText(error),
+  }));
 export const useArchitect = (bridge: Bridge) =>
-  useFollowed<ArchitectState>(bridge.architect.state, bridge.architect.onState);
+  useFollowed<ArchitectState>(bridge.architect.state, bridge.architect.onState, (error) => ({
+    status: "failed", message: errorText(error),
+  }));
+export const useNudges = (bridge: Bridge) =>
+  useFollowed<ArchitectNudge[]>(bridge.architect.nudges, bridge.architect.onNudges, () => []);
 
 /** The last line each agent's worker printed. Output can flood, so it is drawn twice a second. */
 export function useLastLines(bridge: Bridge, agents: readonly Agent[]): Record<string, string> {
@@ -36,9 +63,16 @@ export function useLastLines(bridge: Bridge, agents: readonly Agent[]): Record<s
   const ids = agents.map((a) => a.id).join(" ");
 
   useEffect(() => {
+    let gone = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const reset = new Set<string>();
+    const flushNow = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      setLines({ ...next.current });
+    };
     const keep = (agent: string, text: string) => {
-      const line = plainLine(text).trim();
+      const line = trimLastLine(text);
       if (!line) return;
       next.current[agent] = line;
       timer ??= setTimeout(() => {
@@ -47,14 +81,26 @@ export function useLastLines(bridge: Bridge, agents: readonly Agent[]): Record<s
       }, 500);
     };
     const off = bridge.team.onEvent((event) => {
-      if (event.type === "worker_output") keep(event.agent, event.text);
+      if (event.type === "worker_output") {
+        keep(event.agent, event.text);
+      } else if (event.type === "worker_started") {
+        reset.add(event.agent);
+        delete next.current[event.agent];
+        flushNow();
+      } else if (event.type === "started") {
+        for (const id of ids.split(" ").filter(Boolean)) reset.add(id);
+        next.current = {};
+        flushNow();
+      }
     });
     for (const id of ids.split(" ").filter(Boolean)) {
       bridge.team.output(id).then((output) => {
-        if (next.current[id] === undefined && output.length) keep(id, output.findLast((l) => plainLine(l).trim()) ?? "");
+        if (gone || reset.has(id) || next.current[id] !== undefined || !output.length) return;
+        keep(id, output.findLast((l) => plainLine(l).trim()) ?? "");
       }, () => {});
     }
     return () => {
+      gone = true;
       clearTimeout(timer);
       off();
     };

@@ -2,8 +2,8 @@
 import "./board.js";
 import { CODE_BAD_INPUT } from "../../shared/types.ts";
 import type {
-  Actions, Agent, ArchitectState, BoardState, Bridge, Effort, OpenProject, ProjectStatus, RecentProject, Result,
-  Snapshot, Status, Task, TeamEvent, TeamState,
+  Actions, Agent, ArchitectNudge, ArchitectState, BoardState, Bridge, Effort, OpenProject, ProjectStatus, RecentProject,
+  Result, Snapshot, Status, Task, TeamEvent, TeamState,
 } from "../../shared/types.ts";
 import { isClaudeWorker } from "../lib/agents.ts";
 import { applyPlace, queued } from "../lib/queue.ts";
@@ -25,6 +25,8 @@ export interface Fake {
   sent: number;
   /** Makes the architect print, as the real CLI would. */
   print(text: string): void;
+  /** Queues a message from an agent waiting for the person to send or dismiss. */
+  nudge(from: string, text: string): void;
   quit(): void;
 }
 
@@ -91,6 +93,7 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
   const teamEvents = listeners<TeamEvent>();
   const output = listeners<string>();
   const archStates = listeners<ArchitectState>();
+  const nudgeEvents = listeners<ArchitectNudge[]>();
   const opened = listeners<OpenProject | null>();
   const quitting = listeners<void>();
 
@@ -102,6 +105,9 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
     : archStart === "failed" ? { status: "failed", message: "claude was not found. Install it, then start again." }
     : { status: "off" };
   let history = archStart === "running" || archStart === "ended" ? BANNER : "";
+  let attached = false;
+  let nudges: ArchitectNudge[] = [];
+  let nextNudge = 1;
   let current: OpenProject | null = state === "welcome" ? null : { path: RECENT[0]!.path, name: "harbor-shop" };
   let logCount = Math.min(6, sample.LOG.length);
   const recent = RECENT.map((p) => ({ ...p }));
@@ -126,8 +132,14 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
     sent: 0,
     print(text) {
       history += text;
-      fake.sent += text.length;
-      output.emit(text);
+      if (attached) {
+        fake.sent += text.length;
+        output.emit(text);
+      }
+    },
+    nudge(from, text) {
+      nudges = [...nudges, { id: nextNudge++, from, text }];
+      nudgeEvents.emit(nudges);
     },
     quit: () => quitting.emit(),
   };
@@ -163,6 +175,8 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
     delete (task as Task & { order?: number }).order;
     event(type, task, text);
   };
+  const expectStatus = (task: Task, expected: Status): Result | null =>
+    task.status === expected ? null : no(`${task.id} is now ${task.status}, so nothing was changed.`);
   const modelOf = (to: string, effort: Effort) => data.agents.find((a) => a.id === to)?.models[effort].model ?? null;
 
   const actions: Actions = {
@@ -193,28 +207,40 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
         event("edit", task, "edited");
       });
     },
-    approve: (id) => {
-      note("approve", id);
-      return onTask(id, (task) => setStatus(task, "done", "approve", "approved"));
-    },
-    sendBack(id, text) {
-      note("sendBack", id, text);
+    approve(id, expected, noteText) {
+      note("approve", id, expected, noteText);
       return onTask(id, (task) => {
+        const mismatch = expectStatus(task, expected);
+        if (mismatch) return mismatch;
+        setStatus(task, "done", "approve", noteText || "approved");
+      });
+    },
+    sendBack(id, expected, text, retry) {
+      note("sendBack", id, expected, text, retry);
+      return onTask(id, (task) => {
+        const mismatch = expectStatus(task, expected);
+        if (mismatch) return mismatch;
         setStatus(task, "queued", "reject", text);
         task.notes.push({ from: "user", ts: Date.now() / 1000, text: `CHANGES REQUESTED: ${text}` });
         task.result = "";
       });
     },
-    requeue(id) {
-      note("requeue", id);
+    requeue(id, expected, retry) {
+      note("requeue", id, expected, retry);
       return onTask(id, (task) => {
+        const mismatch = expectStatus(task, expected);
+        if (mismatch) return mismatch;
         setStatus(task, "queued", "requeue", "requeued");
         task.result = "";
       });
     },
-    cancel(id) {
-      note("cancel", id);
-      return onTask(id, (task) => setStatus(task, "cancelled", "cancel", "cancelled"));
+    cancel(id, expected, reason) {
+      note("cancel", id, expected, reason);
+      return onTask(id, (task) => {
+        const mismatch = expectStatus(task, expected);
+        if (mismatch) return mismatch;
+        setStatus(task, "cancelled", "cancel", reason || "cancelled");
+      });
     },
     remove(id, options) {
       note("remove", id, options);
@@ -413,7 +439,10 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
         say(`${text}\n\n\x1b[36m●\x1b[0m I will split this into tasks.\n\x1b[33m>\x1b[0m `);
         return Promise.resolve(ok());
       },
-      history: () => Promise.resolve(history),
+      history() {
+        attached = true;
+        return Promise.resolve(history);
+      },
       write(text) {
         note("architect.write", text);
         for (const key of text) {
@@ -431,8 +460,28 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
       },
       resize: (cols, rows) => void note("architect.resize", cols, rows),
       drawn: (characters) => void (fake.drawn += characters),
-      onData: output.on,
+      onData(listener) {
+        const off = output.on(listener);
+        return () => {
+          off();
+          if (!output.size) attached = false;
+        };
+      },
       onState: archStates.on,
+      nudges: () => Promise.resolve(nudges),
+      onNudges: nudgeEvents.on,
+      answerNudge(id, send) {
+        note("architect.answerNudge", id, send);
+        const found = nudges.find((n) => n.id === id);
+        if (!found) return Promise.resolve(no("That message is no longer waiting."));
+        if (send) {
+          if (architect.status !== "running") return Promise.resolve(no("the architect is not running"));
+          say(`[message from ${found.from}] ${found.text}\n\x1b[33m>\x1b[0m `);
+        }
+        nudges = nudges.filter((n) => n.id !== id);
+        nudgeEvents.emit(nudges);
+        return Promise.resolve(ok());
+      },
     },
     task: {
       log(id) {

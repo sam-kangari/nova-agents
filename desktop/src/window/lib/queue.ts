@@ -27,25 +27,25 @@ export function applyPlace(ids: readonly string[], id: string, place: Place): st
   return rest;
 }
 
-function ifItMoves(ids: readonly string[], id: string, place: Place): Place | null {
-  return applyPlace(ids, id, place).join() === ids.join() ? null : place;
-}
-
 /**
- * A drop in the Queued column. `slot` is the card it was dropped above, or null
- * for the end of the list, where `last` is the lowest card shown (the list may
- * be filtered). Null when nothing would change.
+ * A drop in the Queued column, where `queue` is in queue order. `slot` is the
+ * card it was dropped above, or null for the end of the list, where `last` is the
+ * lowest card shown (the list may be filtered). Null when nothing would change:
+ * a move changes the order, or takes the priority of the card it lands next to.
  */
 export function placeForDrop(
-  ids: readonly string[],
+  queue: readonly Pick<Task, "id" | "priority">[],
   id: string,
   slot: string | null,
   last: string | null,
 ): Place | null {
-  if (!ids.includes(id) || slot === id) return null;
-  if (slot) return ifItMoves(ids, id, { before: slot });
-  if (!last || last === id) return null;
-  return ifItMoves(ids, id, { after: last });
+  const moved = queue.find((task) => task.id === id);
+  const anchor = queue.find((task) => task.id === (slot ?? last));
+  if (!moved || !anchor || anchor === moved) return null;
+  const place: Place = slot ? { before: slot } : { after: anchor.id };
+  const ids = queue.map((task) => task.id);
+  const same = applyPlace(ids, id, place).join() === ids.join();
+  return same && moved.priority === anchor.priority ? null : place;
 }
 
 export function placeForStep(ids: readonly string[], id: string, direction: -1 | 1): Place | null {

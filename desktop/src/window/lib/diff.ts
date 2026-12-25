@@ -17,6 +17,8 @@ export interface Diff {
   files: DiffFile[];
   /** Lines left out because the diff is very long. */
   hidden: number;
+  /** Files left out altogether for the same reason. */
+  hiddenFiles: number;
 }
 
 const NOISE = /^(index |--- |similarity |dissimilarity |old mode |new mode |new file mode |deleted file mode )/;
@@ -30,13 +32,19 @@ export function parseDiff(text: string, limit = 4000): Diff {
   let newLeft = 0;
   let shown = 0;
   let hidden = 0;
+  // Files that start after the limit, and whether the current one has any line yet.
+  const late = new Set<DiffFile>();
+  let used = false;
 
   const open = (path: string) => {
     file = { path, lines: [], added: 0, removed: 0 };
     files.push(file);
+    used = false;
+    if (shown >= limit) late.add(file);
   };
   const put = (kind: DiffLine["kind"], line: string) => {
     if (!file) open("");
+    used = true;
     if (kind === "add") file!.added++;
     if (kind === "del") file!.removed++;
     if (shown >= limit) {
@@ -69,7 +77,7 @@ export function parseDiff(text: string, limit = 4000): Diff {
     } else if (row.startsWith("+++ ")) {
       const path = row.slice(4).replace(/^b\//, "");
       const current = file as DiffFile | null;
-      if (!current || current.lines.length) open(path);
+      if (!current || used) open(path);
       else if (path !== "/dev/null") current.path = path;
     } else if (hunk) {
       oldLeft = Number(hunk[1] ?? 1);
@@ -79,5 +87,5 @@ export function parseDiff(text: string, limit = 4000): Diff {
       put("note", row);
     }
   }
-  return { files, hidden };
+  return { files: files.filter((f) => !late.has(f)), hidden, hiddenFiles: late.size };
 }

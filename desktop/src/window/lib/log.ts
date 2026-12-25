@@ -16,11 +16,27 @@ export function logLines(text: string): string[] {
   return lines;
 }
 
+/** The newest lines of a log, and how many earlier ones are left out. */
+export function newestLines(text: string, limit = 3000): { lines: string[]; earlier: number } {
+  const rows = text.split("\n");
+  if (plainLine(rows.at(-1)!) === "") rows.pop();
+  const earlier = Math.max(0, rows.length - limit);
+  return { lines: rows.slice(earlier).map(plainLine), earlier };
+}
+
 export function lineKind(line: string): "bad" | "good" | "tool" | "" {
   if (/^FAIL\b/.test(line.trim())) return "bad";
   if (/^PASS\b/.test(line)) return "good";
   if (/^[·•]/.test(line)) return "tool";
   return "";
+}
+
+/** The previous object when a new read holds the same values, so nothing is redrawn. */
+export function keepSame<T extends object>(previous: T | null, next: T): T {
+  if (!previous) return next;
+  const keys = Object.keys(next) as (keyof T)[];
+  const same = keys.length === Object.keys(previous).length && keys.every((key) => previous[key] === next[key]);
+  return same ? previous : next;
 }
 
 /** How long to wait before the next read, so reads are `gap` apart at least. */

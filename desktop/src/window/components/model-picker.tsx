@@ -65,7 +65,6 @@ export function ModelPicker({ id, dataKey, value, options, disabled, onChange, o
           } else if (e.key === "Escape" && known.length) {
             e.preventDefault();
             back();
-            if (!onCommit) onChange?.("");
           }
         }} />
       {onCommit && (

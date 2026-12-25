@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MAX_DIFF_BYTES, MAX_LOG_BYTES, readTaskChanges, readTaskLog } from "../src/core/tasks.ts";
-import { temporary } from "../testing/workspace.ts";
+import { script, temporary } from "../testing/workspace.ts";
 
 function initGit(dir: string): void {
   execFileSync("git", ["init", "-q"], { cwd: dir });
@@ -245,4 +245,138 @@ test("readTaskChanges marks binary untracked files and handles missing git", asy
   const noGit = await readTaskChanges({ projectRoot: project, path: join(root, "empty-path") });
   assert.equal(noGit.diff, "");
   assert.match(noGit.problem ?? "", /git is not installed/i);
+});
+
+/** A git of its own, away from the settings of whoever runs the tests. */
+function hostile(root: string) {
+  const marks = join(root, "ran");
+  mkdirSync(marks);
+  const env = { PATH: process.env.PATH, HOME: root };
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, stdio: "pipe" });
+  /** A program that leaves a file with its name when git runs it. */
+  const program = (name: string, then = "cat") => {
+    const file = join(root, `${name}.sh`);
+    script(file, `touch '${join(marks, name)}'\n${then}`);
+    return file;
+  };
+  const repo = (dir: string) => {
+    mkdirSync(dir);
+    git(dir, "init", "-q");
+    git(dir, "config", "user.email", "test@example.com");
+    git(dir, "config", "user.name", "Test");
+  };
+  return { marks, env, git, program, repo };
+}
+
+test("viewing changes runs no program or hook that the repo names", async (t) => {
+  const { root } = temporary(t);
+  const { marks, env, git, program, repo } = hostile(root);
+  const lib = join(root, "lib");
+  repo(lib);
+  writeFileSync(join(lib, "inner.txt"), "one\n");
+  git(lib, "add", ".");
+  git(lib, "commit", "-qm", "init");
+
+  const project = join(root, "project");
+  repo(project);
+  const files = ["local.txt", "odd.txt", "process.txt", "worktree.txt", "included.txt", "same.txt"];
+  for (const file of files) writeFileSync(join(project, file), "one\n");
+  git(project, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "lib");
+  git(project, "add", ".");
+  git(project, "commit", "-qm", "init");
+
+  writeFileSync(
+    join(project, ".gitattributes"),
+    "local.txt filter=x diff=evil\nodd.txt filter=a.b=c\nworktree.txt filter=wt\nincluded.txt filter=inc\nsame.txt filter=x\n",
+  );
+  writeFileSync(join(project, ".git/info/attributes"), "process.txt filter=proc\n");
+  const config = (...args: string[]) => git(project, "config", ...args);
+  config("filter.x.clean", program("filter"));
+  config("filter.x.required", "true");
+  config("filter.a.b=c.clean", program("odd-name-filter"));
+  config("filter.proc.process", program("process-filter", "exit 1"));
+  config("extensions.worktreeConfig", "true");
+  config("--worktree", "filter.wt.clean", program("worktree-filter"));
+  writeFileSync(join(root, "included.cfg"), `[filter "inc"]\n\tclean = ${program("included-filter")}\n`);
+  config("include.path", join(root, "included.cfg"));
+  script(join(project, ".git/hooks/post-index-change"), `touch '${join(marks, "hook-file")}'`);
+  config("hook.evil.command", program("config-hook", "true"));
+  config("hook.evil.event", "post-index-change");
+  config("core.fsmonitor", program("fsmonitor", "true"));
+  config("diff.external", program("external-diff", "true"));
+  config("diff.evil.textconv", program("textconv"));
+  config("diff.evil.command", program("diff-command", "true"));
+  config("diff.submodule", "diff");
+  config("submodule.recurse", "true");
+
+  const inner = join(project, "lib");
+  const modules = join(project, ".git/modules/lib");
+  writeFileSync(join(inner, ".gitattributes"), "*.txt filter=sub\n");
+  git(inner, "config", "filter.sub.clean", program("submodule-filter"));
+  git(inner, "config", "core.fsmonitor", program("submodule-fsmonitor", "true"));
+  git(inner, "config", "hook.sub.command", program("submodule-config-hook", "true"));
+  git(inner, "config", "hook.sub.event", "post-index-change");
+  script(join(modules, "hooks/post-index-change"), `touch '${join(marks, "submodule-hook-file")}'`);
+
+  for (const file of files) if (file !== "same.txt") writeFileSync(join(project, file), "two\n");
+  writeFileSync(join(inner, "inner.txt"), "two\n");
+  /** Makes git look at the unchanged files again, which also writes the index. */
+  let year = 2000;
+  const stir = () => {
+    const time = new Date(Date.UTC(year++, 0, 1));
+    utimesSync(join(project, "same.txt"), time, time);
+    utimesSync(join(inner, ".git"), time, time);
+  };
+
+  // The traps work: plain git springs them. The process filter is tried alone,
+  // because some versions of git give up when it fails.
+  stir();
+  git(project, "-c", "filter.proc.process=", "status");
+  try {
+    git(project, "status", "--", "process.txt");
+  } catch {
+    // It never answers git.
+  }
+  const sprung = readdirSync(marks);
+  const filters = ["filter", "odd-name-filter", "process-filter", "worktree-filter", "included-filter", "submodule-filter"];
+  for (const name of filters) {
+    assert.ok(sprung.includes(name), `plain git should run ${name}, ran: ${sprung}`);
+  }
+  assert.ok(sprung.includes("config-hook") || sprung.includes("hook-file"), `no hook ran: ${sprung}`);
+  rmSync(marks, { recursive: true });
+  mkdirSync(marks);
+
+  for (const task of [{}, { files: ["lib"] }, { cwd: "lib" }]) {
+    stir();
+    const view = await readTaskChanges({ projectRoot: project, env, ...task });
+    assert.equal(view.problem, null, JSON.stringify(task));
+    assert.deepEqual(readdirSync(marks), [], `ran while viewing ${JSON.stringify(task)}`);
+    if (!("files" in task)) assert.match(view.diff, /\+two/);
+  }
+});
+
+test("viewing changes never fetches what a partial clone lacks", async (t) => {
+  const { root } = temporary(t);
+  const { marks, env, git, program, repo } = hostile(root);
+  const project = join(root, "partial");
+  repo(project);
+  writeFileSync(join(project, "a.txt"), "one\n");
+  git(project, "add", ".");
+  git(project, "commit", "-qm", "init");
+  const blob = git(project, "rev-parse", "HEAD:a.txt").toString().trim();
+  rmSync(join(project, ".git/objects", blob.slice(0, 2), blob.slice(2)));
+  writeFileSync(join(project, "a.txt"), "two\n");
+  git(project, "config", "core.repositoryformatversion", "1");
+  git(project, "config", "extensions.partialclone", "origin");
+  git(project, "config", "remote.origin.promisor", "true");
+  git(project, "config", "remote.origin.url", `ext::${program("transport", "exit 1")}`);
+  git(project, "config", "protocol.ext.allow", "always");
+
+  assert.throws(() => git(project, "diff", "HEAD"));
+  assert.equal(existsSync(join(marks, "transport")), true, "plain git should fetch");
+  rmSync(join(marks, "transport"));
+
+  const view = await readTaskChanges({ projectRoot: project, env });
+  assert.ok(view.problem);
+  assert.deepEqual(readdirSync(marks), []);
 });

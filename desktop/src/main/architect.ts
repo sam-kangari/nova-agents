@@ -1,5 +1,5 @@
-// Owns the architect's PTY, history buffer, flow control, goal paste, nudges,
-// and synchronous process-tree cleanup.
+// Owns the architect's PTY, history buffer, flow control, goal paste, and
+// synchronous process-tree cleanup.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -11,9 +11,10 @@ import type { ArchitectState, Provider, Result } from "../shared/types.ts";
 import { safeMessage } from "./validate.ts";
 
 export const MAX_HISTORY_BYTES = 1024 * 1024;
+/** Trimming reads the whole history, so it waits until this much too much has come. */
+export const HISTORY_SLACK_BYTES = 256 * 1024;
 export const HIGH_WATER_CHARS = 1024 * 1024;
 export const LOW_WATER_CHARS = 512 * 1024;
-export const NUDGE_IDLE_MS = 3000;
 const ENTER_DELAY_MS = 120;
 
 interface Proc {
@@ -181,7 +182,8 @@ export interface ArchitectSessionOptions {
   path: string;
   getProvider: () => Provider;
   isWindowLive: () => boolean;
-  isAppTeamRunning: () => boolean;
+  /** Tests pass their own. */
+  spawnPty?: typeof spawn;
   onData: (chunk: string) => void;
   onState: (state: ArchitectState) => void;
 }
@@ -192,11 +194,10 @@ export class ArchitectSession {
   private current: ArchitectState = { status: "off" };
   private historyText = "";
   private historyBytes = 0;
+  /** True once the page asked for the history: from then on it gets the output. */
+  private attached = false;
   private undrawn = 0;
   private paused = false;
-  private lastUserInputAt = 0;
-  private pendingNudges: string[] = [];
-  private nudgeTimer: NodeJS.Timeout | undefined;
   private pasteQueue: Promise<void> = Promise.resolve();
 
   constructor(options: ArchitectSessionOptions) {
@@ -207,8 +208,14 @@ export class ArchitectSession {
     return this.current;
   }
 
+  /**
+   * What was printed so far. Output is sent to the page from here on, in the same
+   * step, so nothing is missed or sent twice.
+   */
   history(): string {
-    return this.historyText;
+    this.attached = true;
+    this.release();
+    return trimHistory(this.historyText);
   }
 
   start(size: { cols: number; rows: number }, goal?: string): ArchitectState {
@@ -217,7 +224,6 @@ export class ArchitectSession {
     this.historyBytes = 0;
     this.undrawn = 0;
     this.paused = false;
-    this.clearNudges();
 
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) {
@@ -235,7 +241,7 @@ export class ArchitectSession {
 
     let pty: IPty;
     try {
-      pty = spawn(join(this.options.engineHome, "bin", "architect"), args, {
+      pty = (this.options.spawnPty ?? spawn)(join(this.options.engineHome, "bin", "architect"), args, {
         name: "xterm-256color",
         cols: size.cols,
         rows: size.rows,
@@ -253,7 +259,7 @@ export class ArchitectSession {
     pty.onData((chunk) => {
       if (this.pty !== pty) return;
       this.appendHistory(chunk);
-      if (this.options.isWindowLive()) {
+      if (this.attached && this.options.isWindowLive()) {
         this.undrawn += chunk.length;
         if (!this.paused && this.undrawn > HIGH_WATER_CHARS) {
           this.paused = true;
@@ -268,7 +274,6 @@ export class ArchitectSession {
       this.pty = null;
       this.undrawn = 0;
       this.paused = false;
-      this.clearNudges();
       this.setState({ status: "ended", code: exitCode });
     });
 
@@ -282,10 +287,7 @@ export class ArchitectSession {
   }
 
   write(data: string): void {
-    if (!this.pty) return;
-    this.lastUserInputAt = Date.now();
-    if (this.pendingNudges.length > 0) this.scheduleNudgeFlush();
-    this.pty.write(data);
+    this.pty?.write(data);
   }
 
   resize(cols: number, rows: number): void {
@@ -305,13 +307,9 @@ export class ArchitectSession {
     }
   }
 
-  /** Nobody draws what was sent before, so it must not hold the CLI back. */
   onPageGone(): void {
-    this.undrawn = 0;
-    if (this.paused) {
-      this.paused = false;
-      this.pty?.resume();
-    }
+    this.attached = false;
+    this.release();
   }
 
   async sendGoal(text: string): Promise<Result> {
@@ -325,23 +323,8 @@ export class ArchitectSession {
     return this.enqueuePaste(clean);
   }
 
-  /**
-   * Queues a nudge to be pasted using the same bracketed-paste path as sendGoal,
-   * only while this app runs the team and the architect runs, waiting until the
-   * user has not typed for 3 seconds.
-   */
-  queueNudge(text: string): void {
-    if (!this.options.isAppTeamRunning()) return;
-    if (!this.pty || this.current.status !== "running") return;
-    const clean = sanitizePasteText(text);
-    if (!clean.trim()) return;
-    this.pendingNudges.push(clean);
-    this.scheduleNudgeFlush();
-  }
-
   /** Ends the architect, its descendants, and anything on its tty synchronously. */
   dispose(): void {
-    this.clearNudges();
     const pty = this.pty;
     if (!pty) return;
     this.pty = null;
@@ -394,39 +377,19 @@ export class ArchitectSession {
     return next.then(() => result);
   }
 
-  private scheduleNudgeFlush(): void {
-    clearTimeout(this.nudgeTimer);
-    if (this.pendingNudges.length === 0) return;
-    const elapsed = Date.now() - this.lastUserInputAt;
-    const wait = Math.max(0, NUDGE_IDLE_MS - elapsed);
-    this.nudgeTimer = setTimeout(() => {
-      this.nudgeTimer = undefined;
-      if (!this.options.isAppTeamRunning() || !this.pty || this.current.status !== "running") {
-        this.pendingNudges = [];
-        return;
-      }
-      const sinceInput = Date.now() - this.lastUserInputAt;
-      if (sinceInput < NUDGE_IDLE_MS) {
-        this.scheduleNudgeFlush();
-        return;
-      }
-      const batch = this.pendingNudges.splice(0);
-      for (const text of batch) {
-        void this.enqueuePaste(text);
-      }
-    }, wait);
-  }
-
-  private clearNudges(): void {
-    clearTimeout(this.nudgeTimer);
-    this.nudgeTimer = undefined;
-    this.pendingNudges = [];
+  /** Nobody will draw what was sent before, so it must not hold the CLI back. */
+  private release(): void {
+    this.undrawn = 0;
+    if (this.paused) {
+      this.paused = false;
+      this.pty?.resume();
+    }
   }
 
   private appendHistory(chunk: string): void {
     this.historyText += chunk;
     this.historyBytes += Buffer.byteLength(chunk, "utf8");
-    if (this.historyBytes > MAX_HISTORY_BYTES) {
+    if (this.historyBytes > MAX_HISTORY_BYTES + HISTORY_SLACK_BYTES) {
       this.historyText = trimHistory(this.historyText, MAX_HISTORY_BYTES);
       this.historyBytes = Buffer.byteLength(this.historyText, "utf8");
     }

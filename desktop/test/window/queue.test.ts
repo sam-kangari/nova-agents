@@ -23,20 +23,29 @@ test("a place moves a task next to another", () => {
   assert.deepEqual(applyPlace(ids, "a", { after: "zz" }), ids);
 });
 
+const even = ids.map((id) => ({ id, priority: 2 as const }));
+
 test("a drop that changes nothing asks for nothing", () => {
-  assert.equal(placeForDrop(ids, "b", "b", "d"), null);
-  assert.equal(placeForDrop(ids, "b", "c", "d"), null);
-  assert.equal(placeForDrop(ids, "d", null, "d"), null);
-  assert.equal(placeForDrop(ids, "x", "a", "d"), null);
-  assert.equal(placeForDrop(ids, "b", null, null), null);
+  assert.equal(placeForDrop(even, "b", "b", "d"), null);
+  assert.equal(placeForDrop(even, "b", "c", "d"), null);
+  assert.equal(placeForDrop(even, "d", null, "d"), null);
+  assert.equal(placeForDrop(even, "x", "a", "d"), null);
+  assert.equal(placeForDrop(even, "b", null, null), null);
 });
 
 test("a drop goes above a card or below the last one shown", () => {
-  assert.deepEqual(placeForDrop(ids, "d", "a", "d"), { before: "a" });
-  assert.deepEqual(placeForDrop(ids, "a", null, "d"), { after: "d" });
+  assert.deepEqual(placeForDrop(even, "d", "a", "d"), { before: "a" });
+  assert.deepEqual(placeForDrop(even, "a", null, "d"), { after: "d" });
   // With a filter the last card shown may not be the last in the queue.
-  assert.deepEqual(placeForDrop(ids, "a", null, "c"), { after: "c" });
-  assert.equal(placeForDrop(ids, "d", null, "c"), null);
+  assert.deepEqual(placeForDrop(even, "a", null, "c"), { after: "c" });
+  assert.equal(placeForDrop(even, "d", null, "c"), null);
+});
+
+test("a drop that only changes the priority is a move", () => {
+  const queue = [{ id: "a", priority: 1 as const }, { id: "b", priority: 2 as const }];
+  assert.deepEqual(placeForDrop(queue, "a", "b", "b"), { before: "b" });
+  assert.deepEqual(placeForDrop(queue, "b", null, "a"), { after: "a" });
+  assert.equal(placeForDrop(queue, "b", "b", "b"), null);
 });
 
 test("steps and top stop at the ends", () => {

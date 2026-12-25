@@ -41,6 +41,9 @@ export const CH = {
   architectDrawn: "nova:architect:drawn",
   architectOnData: "nova:architect:onData",
   architectOnState: "nova:architect:onState",
+  architectNudges: "nova:architect:nudges",
+  architectOnNudges: "nova:architect:onNudges",
+  architectAnswerNudge: "nova:architect:answerNudge",
 
   // Task inspection
   taskLog: "nova:task:log",

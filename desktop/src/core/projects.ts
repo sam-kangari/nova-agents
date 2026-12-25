@@ -56,7 +56,8 @@ export class Projects {
       return "notInstalled";
     }
     const has = (command: string) => new RegExp(`command\\(\\s*["']${command}["']`).test(source);
-    return isFile(join(home, "bin/team")) && has("team") && has("snapshot") ? "ready" : "oldEngine";
+    const current = has("team") && has("snapshot") && source.includes("--if-status");
+    return current && isFile(join(home, "bin/team")) ? "ready" : "oldEngine";
   }
 
   private read(): Entry[] {

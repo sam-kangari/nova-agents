@@ -273,12 +273,13 @@ button.agent:hover { border-color: var(--c); }
 
 /* ---------- task panel ---------- */
 .drawer-head { display: grid; gap: var(--s2); padding: var(--s4) var(--s5) var(--s3); }
-.drawer-head h2 { font-size: var(--fs-xl); }
+/* long titles and reasons scroll, so the tabs and buttons stay in the window */
+.drawer-head h2 { font-size: var(--fs-xl); max-height: 3.9em; overflow-y: auto; }
 /* headings only take focus so screen readers start there; they are not controls */
 #drawer-title:focus, .main:focus, .welcome:focus { outline: none; }
 .status-box { display: flex; gap: var(--s2); padding: var(--s2) var(--s3); border-radius: var(--r2); border: 1px solid var(--line); background: var(--surface-2); align-items: flex-start; }
 .status-box svg { margin-top: 1px; }
-.status-box p { color: var(--text); overflow-wrap: anywhere; }
+.status-box p { color: var(--text); overflow-wrap: anywhere; min-width: 0; max-height: 5.8em; overflow-y: auto; }
 .status-box.turn { background: var(--turn-soft); border-color: var(--turn-line); color: var(--turn); }
 .status-box.bad { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
 .status-box.run { background: var(--run-soft); border-color: transparent; color: var(--run); }

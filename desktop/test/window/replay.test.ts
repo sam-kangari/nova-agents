@@ -2,40 +2,60 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createReplay } from "../../src/window/lib/replay.ts";
 
-function setup() {
+function setup(asyncWrite = false) {
   let screen = "";
   let drawn = 0;
-  const replay = createReplay(
-    (text, live) => { screen += text; drawn += live; },
-    (live) => { drawn += live; },
-  );
-  return { replay, screen: () => screen, drawn: () => drawn };
+  const pending: (() => void)[] = [];
+  const replay = createReplay((text, live, done) => {
+    screen += text;
+    drawn += live;
+    if (done) {
+      if (asyncWrite) pending.push(done);
+      else done();
+    }
+  });
+  return {
+    replay,
+    screen: () => screen,
+    drawn: () => drawn,
+    finishWrites() {
+      while (pending.length) pending.shift()!();
+    },
+  };
 }
 
-test("output held while history is read is not written twice", () => {
+test("held live output is written after the history, even when it matches the end", () => {
   const t = setup();
-  t.replay.data("two ");
-  t.replay.data("three ");
-  t.replay.history("one two three ");
-  t.replay.data("four");
-  assert.equal(t.screen(), "one two three four");
-  // Every live character is reported, drawn again or not; history is not live.
-  assert.equal(t.drawn(), "two three four".length);
+  t.replay.data(".");
+  t.replay.data(".");
+  t.replay.history("...");
+  t.replay.data("!");
+  assert.equal(t.screen(), ".....!");
+  assert.equal(t.drawn(), 3);
 });
 
-test("output that the history does not cover is written after it", () => {
-  const t = setup();
-  t.replay.data("two ");
-  t.replay.data("three ");
-  t.replay.history("one two ");
-  assert.equal(t.screen(), "one two three ");
-  assert.equal(t.drawn(), "two three ".length);
+test("replaying is true while history is being written, and live chunks wait until it finishes", () => {
+  const t = setup(true);
+  t.replay.data("live1 ");
+  t.replay.history("hist ");
+  assert.equal(t.replay.replaying, true);
+  assert.equal(t.screen(), "hist ");
+  assert.equal(t.drawn(), 0);
+
+  t.replay.data("live2");
+  assert.equal(t.screen(), "hist ");
+
+  t.finishWrites();
+  assert.equal(t.replay.replaying, false);
+  assert.equal(t.screen(), "hist live1 live2");
+  assert.equal(t.drawn(), "live1 live2".length);
 });
 
-test("with no history everything held is written", () => {
+test("with no history everything held is written and a second history call is ignored", () => {
   const t = setup();
   t.replay.data("a");
   t.replay.history("");
+  assert.equal(t.replay.replaying, false);
   t.replay.history("late");
   t.replay.data("b");
   assert.equal(t.screen(), "ab");

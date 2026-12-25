@@ -21,8 +21,8 @@ export const CHANGES_TIMEOUT_MS = 5000;
 
 const TASK_ID = /^T-[0-9]+$/;
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-/** Looking at changes takes no lock and starts no helper program named in the config. */
-const GIT_SAFE = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
+/** Looking at changes takes no lock and starts no program or hook named by the repo. */
+const GIT_SAFE = ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 const GLOB_CHAR = /[*?[]/;
 
 export interface TaskLogView {
@@ -362,6 +362,48 @@ function formatUntrackedFile(
 }
 
 /**
+ * `env` with every filter and every hook from the config turned off, whatever
+ * they are called. Null when that cannot be done for certain.
+ */
+async function withoutConfigPrograms(cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<NodeJS.ProcessEnv | null> {
+  const listed = await runProcess(
+    "git",
+    [...GIT_SAFE, "config", "--includes", "--name-only", "-z", "--get-regexp", "^(filter|hook)\\."],
+    { cwd, env, timeoutMs, maxBytes: 256 * 1024 },
+  );
+  // Status 1 means that there are none.
+  if (listed.problem || (listed.code !== 0 && listed.code !== 1)) return null;
+
+  // Hooks set in the config are not stopped by core.hooksPath.
+  const off = new Map([["hook.post-index-change.enabled", "false"]]);
+  for (const key of listed.stdout.split("\0")) {
+    const first = key.indexOf(".");
+    const last = key.lastIndexOf(".");
+    if (first === last) continue;
+    const name = key.slice(first + 1, last);
+    // Bytes that are not UTF-8 cannot be handed back to git.
+    if (name.includes("\uFFFD")) return null;
+    if (key.startsWith("filter.")) {
+      off.set(`filter.${name}.clean`, "");
+      off.set(`filter.${name}.smudge`, "");
+      off.set(`filter.${name}.process`, "");
+      off.set(`filter.${name}.required`, "false");
+    } else {
+      off.set(`hook.${name}.enabled`, "false");
+      off.set(`hook.${name}.event`, "");
+    }
+  }
+
+  // Passed through the environment: a name with "=" in it would break `-c`.
+  const safe: NodeJS.ProcessEnv = { ...env, GIT_CONFIG_COUNT: String(off.size) };
+  [...off].forEach(([key, value], i) => {
+    safe[`GIT_CONFIG_KEY_${i}`] = key;
+    safe[`GIT_CONFIG_VALUE_${i}`] = value;
+  });
+  return safe;
+}
+
+/**
  * Runs git directly with an argument array to inspect uncommitted changes and
  * new untracked files inside the task's cwd and files list.
  */
@@ -393,10 +435,16 @@ export async function readTaskChanges(options: TaskChangesOptions): Promise<Task
   }
   const { specs } = specRes;
 
-  const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+  let env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(options.env ?? process.env)) {
+    if (!key.startsWith("GIT_")) env[key] = value;
+  }
   if (options.path !== undefined) env.PATH = options.path;
   env.GIT_OPTIONAL_LOCKS = "0";
   env.GIT_TERMINAL_PROMPT = "0";
+  // A partial clone must not fetch what is missing: that runs transport programs.
+  env.GIT_NO_LAZY_FETCH = "1";
+  env.GIT_ALLOW_PROTOCOL = "";
   if (!env.LANG && !env.LC_ALL && !env.LC_CTYPE) env.LANG = "en_US.UTF-8";
 
   const probe = await runProcess("git", [...GIT_SAFE, "rev-parse", "--is-inside-work-tree"], {
@@ -417,6 +465,12 @@ export async function readTaskChanges(options: TaskChangesOptions): Promise<Task
   if (probe.code !== 0 || probe.stdout.trim() !== "true") {
     return { diff: "", truncated: false, problem: "This folder is not a git repository." };
   }
+
+  const safeEnv = await withoutConfigPrograms(realWorkDir, env, remaining());
+  if (!safeEnv) {
+    return { diff: "", truncated: false, problem: "Changes cannot be shown safely with this git config." };
+  }
+  env = safeEnv;
 
   const headCheck = await runProcess("git", [...GIT_SAFE, "rev-parse", "--verify", "--quiet", "HEAD"], {
     cwd: realWorkDir,
@@ -439,6 +493,9 @@ export async function readTaskChanges(options: TaskChangesOptions): Promise<Task
       "--no-ext-diff",
       "--no-textconv",
       "--no-color",
+      // Looking inside a submodule would run git there, under its own config.
+      "--ignore-submodules=dirty",
+      "--submodule=short",
       baseRef,
       "--",
       ...specs,

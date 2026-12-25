@@ -22,7 +22,6 @@ export interface Shell {
   canWrite: boolean;
   team: RunState;
   architect: ArchitectState | null;
-  applyArchitect(state: ArchitectState): void;
   lines: Record<string, string>;
   theme: Theme;
   setTheme(theme: Theme): void;

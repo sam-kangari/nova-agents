@@ -31,9 +31,9 @@ test("titles and notes that look like options stay text", async (t) => {
   assert.equal((await ws.task("T-0001")).title, "--body=-");
   assert.equal((await ws.task("T-0001")).accept, "");
 
-  ok(await ws.engine.sendBack("T-0001", "--effort=high"));
-  ok(await ws.engine.approve("T-0002", "-n"));
-  ok(await ws.engine.cancel("T-0003", "--yes"));
+  ok(await ws.engine.sendBack("T-0001", "queued", "--effort=high"));
+  ok(await ws.engine.approve("T-0002", "queued", "-n"));
+  ok(await ws.engine.cancel("T-0003", "queued", "--yes"));
   assert.equal((await ws.task("T-0001")).notes.at(-1)?.text, "CHANGES REQUESTED: --effort=high");
   assert.equal((await ws.task("T-0001")).effort, "medium");
   assert.equal((await ws.task("T-0002")).notes.at(-1)?.text, "APPROVED: -n");
@@ -65,11 +65,13 @@ test("sendBack needs a note and bad values never reach the engine", async (t) =>
   const events = readFileSync(log, "utf8");
 
   for (const result of [
-    await ws.engine.sendBack(id, ""),
-    await ws.engine.sendBack(id, "  \n "),
-    await ws.engine.sendBack(id, undefined as unknown as string),
-    await ws.engine.approve("--note=x"),
-    await ws.engine.approve("T-1; rm -rf /"),
+    await ws.engine.sendBack(id, "queued", ""),
+    await ws.engine.sendBack(id, "queued", "  \n "),
+    await ws.engine.sendBack(id, "queued", undefined as unknown as string),
+    await ws.engine.approve("--note=x", "queued"),
+    await ws.engine.approve("T-1; rm -rf /", "queued"),
+    await ws.engine.approve(id, "--force" as unknown as "queued"),
+    await ws.engine.cancel(id, undefined as unknown as "queued"),
     await ws.engine.remove("--force"),
     await ws.engine.add({ title: " ", to: "codex" }),
     await ws.engine.add({ title: "x", to: "--from=architect" }),
@@ -96,24 +98,42 @@ test("sendBack needs a note and bad values never reach the engine", async (t) =>
   assert.equal(readFileSync(log, "utf8"), events);
 });
 
+test("a change for a status that is gone is refused", async (t) => {
+  const ws = workspace(t);
+  const id = ok(await ws.engine.add({ title: "One", to: "codex" }));
+  ok(await ws.engine.approve(id, "queued"));
+  const before = await ws.task(id);
+
+  for (const result of [
+    await ws.engine.approve(id, "review"),
+    await ws.engine.sendBack(id, "review", "again"),
+    await ws.engine.requeue(id, "failed"),
+    await ws.engine.cancel(id, "running"),
+  ]) {
+    refused(result, 1);
+    assert.match(result.ok ? "" : result.message, /is now done, so nothing was changed/);
+  }
+  assert.deepEqual(await ws.task(id), before);
+});
+
 test("every action changes the board", async (t) => {
   const ws = workspace(t);
   const first = ok(await ws.engine.add({ title: "First", to: "codex", priority: 1, effort: "low" }));
   const second = ok(await ws.engine.add({ title: "Second", to: "any", deps: [first], files: ["src/a", "src/b c"] }));
   assert.deepEqual((await ws.task(second)).files, ["src/a", "src/b c"]);
 
-  ok(await ws.engine.requeue(first, { to: "gemini", effort: "high", model: "some-model" }));
+  ok(await ws.engine.requeue(first, "queued", { to: "gemini", effort: "high", model: "some-model" }));
   let task = await ws.task(first);
   assert.deepEqual([task.to, task.effort, task.model_override], ["gemini", "high", "some-model"]);
-  ok(await ws.engine.requeue(first, { model: "" }));
+  ok(await ws.engine.requeue(first, "queued", { model: "" }));
   assert.equal((await ws.task(first)).model_override, null);
-  ok(await ws.engine.approve(first));
+  ok(await ws.engine.approve(first, "queued"));
   assert.equal((await ws.task(first)).status, "done");
 
   ok(await ws.engine.remove(second));
-  refused(await ws.engine.approve(second), 1);
+  refused(await ws.engine.approve(second, "queued"), 1);
   ok(await ws.engine.restore(second));
-  ok(await ws.engine.cancel(second));
+  ok(await ws.engine.cancel(second, "queued"));
   assert.equal((await ws.task(second)).status, "cancelled");
 
   ok(await ws.engine.setModel("codex", "high", { model: "model-a", effort: "xhigh" }));

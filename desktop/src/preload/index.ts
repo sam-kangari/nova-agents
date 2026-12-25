@@ -29,10 +29,10 @@ const bridge: Bridge = {
   actions: {
     add: (task) => ipcRenderer.invoke(CH.actionAdd, task),
     edit: (id, changes) => ipcRenderer.invoke(CH.actionEdit, id, changes),
-    approve: (id, note) => ipcRenderer.invoke(CH.actionApprove, id, note),
-    sendBack: (id, note, retry) => ipcRenderer.invoke(CH.actionSendBack, id, note, retry),
-    requeue: (id, retry) => ipcRenderer.invoke(CH.actionRequeue, id, retry),
-    cancel: (id, reason) => ipcRenderer.invoke(CH.actionCancel, id, reason),
+    approve: (id, expected, note) => ipcRenderer.invoke(CH.actionApprove, id, expected, note),
+    sendBack: (id, expected, note, retry) => ipcRenderer.invoke(CH.actionSendBack, id, expected, note, retry),
+    requeue: (id, expected, retry) => ipcRenderer.invoke(CH.actionRequeue, id, expected, retry),
+    cancel: (id, expected, reason) => ipcRenderer.invoke(CH.actionCancel, id, expected, reason),
     remove: (id, options) => ipcRenderer.invoke(CH.actionRemove, id, options),
     restore: (id) => ipcRenderer.invoke(CH.actionRestore, id),
     setModel: (agent, effort, change) => ipcRenderer.invoke(CH.actionSetModel, agent, effort, change),
@@ -57,7 +57,11 @@ const bridge: Bridge = {
   },
   architect: {
     state: () => ipcRenderer.invoke(CH.architectState),
-    start: (size, goal) => ipcRenderer.invoke(CH.architectStart, size, goal),
+    start: (size, goal) =>
+      ipcRenderer.invoke(CH.architectStart, size, goal).catch((error: Error) => {
+        // Only the reason, without what Electron puts in front of it.
+        throw new Error(error.message.replace(/^Error invoking remote method '[^']*': (Error: )?/, ""));
+      }),
     stop: () => ipcRenderer.invoke(CH.architectStop),
     sendGoal: (text) => ipcRenderer.invoke(CH.architectSendGoal, text),
     history: () => ipcRenderer.invoke(CH.architectHistory),
@@ -66,6 +70,9 @@ const bridge: Bridge = {
     drawn: (characters) => ipcRenderer.send(CH.architectDrawn, characters),
     onData: listen(CH.architectOnData),
     onState: listen(CH.architectOnState),
+    nudges: () => ipcRenderer.invoke(CH.architectNudges),
+    onNudges: listen(CH.architectOnNudges),
+    answerNudge: (id, send) => ipcRenderer.invoke(CH.architectAnswerNudge, id, send),
   },
   task: {
     log: (id) => ipcRenderer.invoke(CH.taskLog, id),

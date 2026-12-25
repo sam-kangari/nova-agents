@@ -1,5 +1,5 @@
 // The Board screen: columns, drag and drop, right-click menu, search and filter.
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { DragEvent, KeyboardEvent } from "react";
 import type { Effort, Task } from "../../shared/types.ts";
 import { useActions } from "../actions.tsx";
@@ -44,7 +44,10 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
   const dragged = useRef<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const empty = !snapshot.tasks.length;
-  const ids = queued(snapshot.tasks).map((t) => t.id);
+  const queue = queued(snapshot.tasks);
+  const ids = queue.map((t) => t.id);
+  /** The task whose menu was opened last, and the status it had then. */
+  const menuFor = useRef<{ id: string; status: Task["status"]; returnKey: string } | null>(null);
   const agentIds = snapshot.agents.filter((a) => a.enabled).map((a) => a.id).concat("any");
   const assignable = snapshot.agents.filter((a) => a.enabled && !shell.offInApp(a)).map((a) => a.id).concat("any");
 
@@ -52,6 +55,18 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
     dragged.current = null;
     setDrag(null);
   };
+
+  // A menu offers what made sense when it opened: close it once that is over.
+  useLayoutEffect(() => {
+    const open = menuFor.current;
+    if (!open || snapshot.tasks.some((t) => t.id === open.id && t.status === open.status)) return;
+    menuFor.current = null;
+    const shownMenu = document.querySelector(`.menu[aria-label="Actions for ${CSS.escape(open.id)}"]`);
+    if (!shownMenu) return;
+    const hadFocus = shownMenu.contains(document.activeElement);
+    menu(null);
+    if (hadFocus && !focusKey(open.returnKey)) focusKey("nav-board");
+  }, [snapshot.tasks]);
 
   function taskMenu(task: Task, x: number, y: number, returnKey: string) {
     const off = !canWrite;
@@ -95,6 +110,7 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
     if (["done", "cancelled"].includes(task.status)) {
       items.push({ label: "Remove", icon: "trash", off, run: () => void actions.remove(task) });
     }
+    menuFor.current = { id: task.id, status: task.status, returnKey };
     menu({ items, x, y, returnKey, label: `Actions for ${task.id}`, agents: snapshot.agents });
   }
 
@@ -145,9 +161,12 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
     const shown = all.filter(match);
     const cancelled = stage.id === "done" ? inStage(snapshot.tasks, ["cancelled"]).filter(match) : [];
     const isQueue = stage.id === "queued";
+    const lastShown = shown.at(-1)?.id ?? null;
+    // The line that shows where a drop lands is only drawn where it does something.
+    const lands = isQueue && drag?.slot !== undefined && placeForDrop(queue, drag.id, drag.slot, lastShown) !== null;
     const card = (task: Task) => (
       <Card key={task.id} task={task} position={ids.indexOf(task.id) + 1}
-        dropBefore={isQueue && drag?.slot === task.id}
+        dropBefore={lands && drag?.slot === task.id}
         onOpen={() => shell.openTask(task.id)}
         onKeys={(e) => cardKeys(e, task)}
         onMenu={(x, y, key) => taskMenu(task, x, y, key)}
@@ -175,7 +194,7 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
         const id = dragged.current;
         const slot = slotAt(e.currentTarget, e.clientY);
         endDrag();
-        if (id) void actions.move(id, placeForDrop(ids, id, slot, shown.at(-1)?.id ?? null));
+        if (id) void actions.move(id, placeForDrop(queue, id, slot, lastShown));
       },
     } : {};
     return (
@@ -186,7 +205,7 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
           <span className="clip">{stage.label}</span>
           <span className={`count${stage.you && all.length ? " you" : ""}`}>{all.length}</span>
         </h2>
-        <ul className={`cards${isQueue && drag?.slot === null ? " drop-end" : ""}`}>
+        <ul className={`cards${lands && drag?.slot === null ? " drop-end" : ""}`}>
           {!shown.length && <li className="col-empty">{all.length ? "No match" : stage.empty}</li>}
           {shown.map(card)}
           {cancelled.length > 0 && (
@@ -316,16 +335,25 @@ function Card(props: CardProps) {
   );
 }
 
+/** A card note that tells the time. Only these redraw every second. */
+function RunningNote({ started }: { started: number | null }) {
+  const now = useNow();
+  return <span className="card-note run"><Bars />Running {started ? since(started, now) : ""}</span>;
+}
+
+function FinishedNote({ task }: { task: Task }) {
+  const now = useNow();
+  return (
+    <span className="card-note">
+      <Icon name={task.status} size={12} />{STATUS_WORDS[task.status]} {ago(task.finished ?? task.updated, now)}
+    </span>
+  );
+}
+
 function CardNote({ task }: { task: Task }) {
   const { snapshot, stale, offInApp } = useShell();
-  const now = useNow();
   if (task.status === "running") {
-    return (
-      <span className="card-note run">
-        {!stale && <Bars />}
-        Running {task.started && !stale ? since(task.started, now) : ""}
-      </span>
-    );
+    return stale ? <span className="card-note run">Running </span> : <RunningNote started={task.started} />;
   }
   if (task.status === "queued") {
     const agent = snapshot.agents.find((a) => a.id === task.to);
@@ -342,9 +370,5 @@ function CardNote({ task }: { task: Task }) {
     return <span className="card-note bad"><span className="clamp2">{stuckReason(task)}</span></span>;
   }
   if (task.status === "review") return <span className="card-note turn"><Icon name="review" size={12} />Waiting for you</span>;
-  return (
-    <span className="card-note">
-      <Icon name={task.status} size={12} />{STATUS_WORDS[task.status]} {ago(task.finished ?? task.updated, now)}
-    </span>
-  );
+  return <FinishedNote task={task} />;
 }

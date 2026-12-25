@@ -11,6 +11,7 @@ import type {
   QuitChoice,
   Retry,
   RunEffort,
+  Status,
   TaskChanges,
 } from "../shared/types.ts";
 
@@ -21,7 +22,9 @@ const RUN_EFFORTS = new Set<string>(["none", "low", "medium", "high", "xhigh", "
 const PROVIDERS = new Set<string>(["claude", "codex", "gemini"]);
 const LOCAL_TYPES = new Set<string>(["ollama", "lmstudio"]);
 const QUIT_CHOICES = new Set<string>(["keep", "stop", "cancel"]);
+const STATUSES = new Set<string>(["queued", "running", "review", "blocked", "done", "failed", "cancelled"]);
 const MAX_TEXT = 1 << 20; // 1 MB
+export const MAX_GOAL_CHARS = 64 * 1024;
 
 export class ValidationError extends Error {
   constructor(message: string) {
@@ -64,6 +67,20 @@ export function expectString(value: unknown, what: string, maxLen = MAX_TEXT): s
 export function expectOptionalString(value: unknown, what: string, maxLen = MAX_TEXT): string | undefined {
   if (value === undefined) return undefined;
   return expectString(value, what, maxLen);
+}
+
+export function expectGoal(value: unknown): string {
+  if (typeof value !== "string") fail("The goal must be text.");
+  if (value.length > MAX_GOAL_CHARS) {
+    fail(`The goal is too long. Keep it under ${MAX_GOAL_CHARS.toLocaleString("en-US")} characters.`);
+  }
+  return value;
+}
+
+export function expectStatus(value: unknown): Status {
+  const str = expectString(value, "status", 16);
+  if (!STATUSES.has(str)) fail("not a status");
+  return str as Status;
 }
 
 export function expectTaskId(value: unknown): string {

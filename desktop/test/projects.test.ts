@@ -51,6 +51,11 @@ test("tells the three project states apart without running anything", (t) => {
   rmSync(join(ws.home, "bin/team"));
   assert.equal(projects.inspect(ws.project), "oldEngine");
   script(join(ws.home, "bin/team"), ":");
+  // Without --if-status, a change could overwrite one that was not seen.
+  script(join(ws.home, "bin/orch"), '# command("team", command("snapshot",');
+  assert.equal(projects.inspect(ws.project), "oldEngine");
+  script(join(ws.home, "bin/orch"), '# command("team", command("snapshot", "--if-status"');
+  assert.equal(projects.inspect(ws.project), "ready");
   const ran = join(ws.root, "ran");
   script(join(ws.home, "bin/orch"), `touch '${ran}'\n# command("team", only`);
   assert.equal(projects.inspect(ws.project), "oldEngine");
