@@ -498,6 +498,36 @@ if os.environ.get("ORCH_AGENT") == "architect":
         proc.terminate()
         self.assert_stopped(ws, proc)
 
+    def test_skip_claude_skips_builtin_custom_and_later_enabled_agents(self):
+        ws = self.workspace()
+        self.run_orch(ws, "agent", "enable", "sonnet")
+        self.run_orch(ws, "agent", "add", "c1", "--type", "custom", "--command", "claude -p")
+        self.run_orch(ws, "agent", "add", "c2", "--type", "custom",
+                      "--command", "%s -p" % (ws["fake_bin"] / "claude"))
+        self.run_orch(ws, "agent", "add", "c3", "--type", "claude", "--disabled")
+        self.run_orch(ws, "agent", "add", "c4", "--type", "custom", "--command", "claude -p", "--disabled")
+        any_task = self.run_orch(ws, "add", "--to", "any", "--title", "Any work").stdout.strip()
+        sonnet_task = self.run_orch(ws, "add", "--to", "sonnet", "--title", "Sonnet work").stdout.strip()
+
+        proc = self.start(ws, "--skip-claude")
+        self.assertTrue(wait_until(lambda: self.status(ws, any_task) == "review"))
+
+        # Enable claude agents while running, plus gemini (non-claude) as a positive signal.
+        self.run_orch(ws, "agent", "enable", "c3")
+        self.run_orch(ws, "agent", "enable", "c4")
+        self.run_orch(ws, "agent", "enable", "gemini")
+        self.assertTrue(wait_until(lambda: any(e.get("agent") == "gemini" and e["type"] == "worker_started"
+                                              for e in self.events(ws))))
+        time.sleep(1.2)
+
+        proc.terminate()
+        self.assert_stopped(ws, proc)
+        started = {e["agent"] for e in self.events(ws) if e["type"] == "worker_started"}
+        self.assertEqual(started, {"codex", "gemini"})
+        self.assertEqual(json.loads(self.run_orch(ws, "show", any_task, "--json").stdout)["to"], "codex")
+        self.assertEqual(self.status(ws, sonnet_task), "queued")
+        self.assertFalse(any(r.get("cli") == "claude" for r in self.read_records(ws)))
+
 
 if __name__ == "__main__":
     unittest.main()

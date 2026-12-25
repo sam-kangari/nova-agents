@@ -100,6 +100,10 @@ Modify fields on an existing task. Only the flags you pass are changed; passing 
 - Allowed on any status except `running` (exits `1` if `running`; cancel the task first).
 - Supported flags: `--title`, `--body`, `--body-file`, `--to`, `--priority`, `--effort`, `--model`, `--deps`, `--files`, `--cwd`, `--accept`.
 - `--deps` validates that every referenced ID exists and rejects self-dependencies or cycles.
+- Changing `--priority` clears any saved `order` on the task.
+
+#### `orch move ID (--before ID2 | --after ID2)`
+Reorder a `queued` task relative to another distinct `queued` task (any agent mix is allowed). Copies `ID2`'s `priority`, sets a numeric `order` placing `ID` next to `ID2` (renumbering peers in that priority if the gap becomes too small), and logs one `move` event. Queue order everywhere is `(priority, order or created, id)`; `order` is omitted from task JSON and `orch snapshot --json` until set.
 
 #### `orch note ID TEXT [--from AGENT]`
 Append a timestamped note to a task without changing its status.
@@ -107,7 +111,7 @@ Append a timestamped note to a task without changing its status.
 ### Worker lifecycle
 
 #### `orch claim AGENT [--model M] [--model-map MAP] [--force] [--json]`
-Atomically claim the highest-priority (then oldest) `queued` task assigned to `AGENT` or `any` whose `--deps` are all `done`. Exits `3` if no task is ready or if `AGENT` is disabled in the registry (disabling an agent does not stop a task that is already `running`).
+Atomically claim the next `queued` task in `(priority, order or created, id)` order assigned to `AGENT` or `any` whose `--deps` are all `done`. Exits `3` if no task is ready or if `AGENT` is disabled in the registry (disabling an agent does not stop a task that is already `running`).
 - Resolves the task model in precedence order: `model_override`, `settings.json` lane cell, `--model-map` (`low=a,medium=b,high=c`), `--model`, then type/lane defaults.
 - Records `run_effort` on the task (from `settings.json` lane cell effort, else `*_EFFORT_MAP`, else task `effort`).
 - Appends a run entry to `runs` on the task.
@@ -136,10 +140,10 @@ Block until all given task IDs (or all `queued`/`running` tasks if none are list
 Mark a task `done` and record an optional approval note.
 
 #### `orch reject ID --note TEXT [--to AGENT] [--effort low|medium|high] [--model M] [--from AGENT]`
-Return a task to `queued` with rework notes and emit a `reject` event. Optionally reassign `--to`, change `--effort`, or set a `--model` override.
+Return a task to `queued` with rework notes, clear any saved `order`, and emit a `reject` event. Optionally reassign `--to`, change `--effort`, or set a `--model` override.
 
 #### `orch requeue ID [--to AGENT] [--effort low|medium|high] [--model M] [--from AGENT]`
-Return a task to `queued` (for example after `blocked`, `failed`, or worker shutdown). Optionally update `--to`, `--effort`, or `--model`.
+Return a task to `queued` (for example after `blocked`, `failed`, or worker shutdown) and clear any saved `order`. Optionally update `--to`, `--effort`, or `--model`.
 
 #### `orch cancel ID [--reason TEXT] [--from AGENT]`
 Mark a task `cancelled`. If the task is `running`, the worker checks status every 5 seconds, kills the running subprocess tree, and returns to idle polling without submitting.
@@ -264,10 +268,11 @@ Clear the `$ORCH_HOME/settings.json` override for that lane and effort tier so i
 
 `bin/team` is a foreground Python supervisor that runs enabled `bin/worker` processes directly without `tmux`.
 
-#### `bin/team run [--owner app|headless] [--run ID] [--stdin-guard]`
+#### `bin/team run [--owner app|headless] [--run ID] [--stdin-guard] [--skip-claude]`
 - `--owner`: lock owner recorded in `state/team.json` (`app` or `headless`, default `headless`).
 - `--run ID`: run identifier (default: generated UUID hex).
 - `--stdin-guard`: stop cleanly when stdin reaches EOF.
+- `--skip-claude`: never start a worker for an agent whose type is `claude` or whose program name is `claude`, including agents enabled while the team is running (`any` tasks go to the other enabled workers).
 - Acquires the team lock with its own PID (exits `6` if another live run holds it). If a stale previous run existed in `state/team.json`, terminates any leftover worker process groups from that run before spawning new ones.
 - Starts `bin/worker <id> <run>` in its own session (`start_new_session=True`) for each enabled agent from `orch agent --json`.
 - Polls every second: reloads agents when `settings.json` or `config.sh` changes, starts newly enabled workers, and restarts exited workers with exponential backoff (`1` s, `2` s, `4` s, ... up to `30` s; resets to `1` s after `60` s of running). Disabling an agent does not stop its worker from `bin/team` (the worker detects `settings.json` changes itself).

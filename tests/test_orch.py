@@ -400,7 +400,7 @@ class OrchTests(unittest.TestCase):
 
     def test_help_lists_descriptions_and_basic_commands(self):
         output = self.cli("--help").stdout
-        for command in ("architect", "model", "edit", "rm", "restore", "trash", "stats", "heartbeat"):
+        for command in ("architect", "model", "edit", "move", "rm", "restore", "trash", "stats", "heartbeat"):
             self.assertIn(command, output)
             self.assertIn("usage:", self.cli(command, "--help").stdout)
         tid = self.add("--body", "-", stdin="task details")
@@ -822,6 +822,173 @@ class OrchTests(unittest.TestCase):
         self.assertFalse(self.data("config")["dashboard.motion"]["value"])
         self.assertEqual(self.data("model")["codex"]["high"]["model"], "saved")
         self.assertFalse((self.home / "settings.json.tmp").exists())
+
+    def test_move_across_priorities_edges_and_claim_order(self):
+        a = self.add("--to", "codex", "--priority", "1")
+        b = self.add("--to", "gemini", "--priority", "1")
+        c = self.add("--to", "any", "--priority", "2")
+        d = self.add("--to", "codex", "--priority", "3")
+
+        # Snapshot omits order until set.
+        snap = self.data("snapshot")
+        self.assertTrue(all("order" not in t for t in snap["tasks"]))
+
+        # Move across priorities and mixed agents: d (codex, pri 3) before b (gemini, pri 1).
+        before_events = len(self.events())
+        self.cli("move", d, "--before", b)
+        self.assertEqual(len(self.events()), before_events + 1)
+        ev = self.events()[-1]
+        self.assertEqual((ev["type"], ev["task"]), ("move", d))
+        self.assertEqual(self.task(d)["priority"], 1)
+        self.assertIn("order", self.task(d))
+
+        # Snapshot carries order only for tasks that have it.
+        snap_by_id = {t["id"]: t for t in self.data("snapshot")["tasks"]}
+        self.assertIn("order", snap_by_id[d])
+        self.assertNotIn("order", snap_by_id[a])
+
+        # Move before the first: c (any, pri 2) before a (codex, pri 1).
+        self.cli("move", c, "--before", a)
+        self.assertEqual(self.task(c)["priority"], 1)
+
+        # Move after the last: a (codex, pri 1) after b (gemini, pri 1).
+        self.cli("move", a, "--after", b)
+        e = self.add("--to", "codex", "--priority", "1")
+
+        # Expected pri 1 order: c (any), d (codex), b (gemini), a (codex), e (codex).
+        # Codex should claim c, then d, then a, then e.
+        claimed = []
+        for _ in range(4):
+            tid = self.cli("claim", "codex", "--force").stdout.strip()
+            claimed.append(tid)
+        self.assertEqual(claimed, [c, d, a, e])
+        self.assertEqual(self.cli("claim", "gemini").stdout.strip(), b)
+
+    def test_move_200_times_into_same_gap_renumbers_cleanly(self):
+        first = self.add("--to", "codex", "--priority", "2")
+        last = self.add("--to", "codex", "--priority", "2")
+        x = self.add("--to", "codex", "--priority", "2")
+        y = self.add("--to", "codex", "--priority", "2")
+        # Give identical timestamps to test immediate tie-breaking renumber too.
+        for tid in (first, last, x, y):
+            self.write_task(tid, created=1700000000.0)
+
+        with patch.dict(os.environ, self.env, clear=True):
+            module = runpy.run_path(str(ORCH))
+            from types import SimpleNamespace
+            # Alternate moving x and y right after first into the shrinking gap (first, ...).
+            for i in range(200):
+                moving = x if i % 2 == 0 else y
+                events_before = len(self.events())
+                with redirect_stdout(io.StringIO()):
+                    module["cmd_move"](SimpleNamespace(id=moving, before=None, after=first))
+                self.assertEqual(len(self.events()), events_before + 1)
+
+        # After 200 moves (last i=199 moved y right after first), order must be: first, y, x, last.
+        ordered = []
+        for _ in range(4):
+            ordered.append(self.cli("claim", "codex", "--force").stdout.strip())
+        self.assertEqual(ordered, [first, y, x, last])
+        orders = [self.task(tid)["order"] for tid in ordered]
+        self.assertEqual(orders, sorted(orders))
+        self.assertEqual(len(set(orders)), 4)
+
+    def test_move_concurrent_calls_are_serialized(self):
+        a = self.add("--to", "codex", "--priority", "2")
+        b = self.add("--to", "codex", "--priority", "2")
+        c = self.add("--to", "codex", "--priority", "2")
+        d = self.add("--to", "codex", "--priority", "2")
+        before_events = len(self.events())
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(self.cli, "move", c, "--before", a)
+            f2 = pool.submit(self.cli, "move", d, "--after", b)
+            f1.result()
+            f2.result()
+        self.assertEqual(len(self.events()), before_events + 2)
+        self.assertEqual([e["type"] for e in self.events()[-2:]], ["move", "move"])
+        # Both c and d must remain valid queued tasks with numeric order.
+        tasks = {t["id"]: t for t in self.data("snapshot")["tasks"]}
+        self.assertIn("order", tasks[c])
+        self.assertIn("order", tasks[d])
+        claimed = [self.cli("claim", "codex", "--force").stdout.strip() for _ in range(4)]
+        self.assertEqual(set(claimed), {a, b, c, d})
+        self.assertLess(claimed.index(c), claimed.index(a))
+        self.assertGreater(claimed.index(d), claimed.index(b))
+
+    def test_move_edit_requeue_and_reject_order_behavior(self):
+        first = self.add("--to", "codex", "--priority", "2")
+        second = self.add("--to", "codex", "--priority", "2")
+        self.cli("move", second, "--before", first)
+        saved_order = self.task(second)["order"]
+
+        # Editing non-priority fields or same priority preserves order.
+        self.cli("edit", second, "--title", "Renamed", "--effort", "high", "--priority", "2")
+        self.assertEqual(self.task(second)["order"], saved_order)
+
+        # Changing priority clears order.
+        self.cli("edit", second, "--priority", "1")
+        self.assertNotIn("order", self.task(second))
+        snap_task = next(t for t in self.data("snapshot")["tasks"] if t["id"] == second)
+        self.assertNotIn("order", snap_task)
+
+        # Move again, then requeue clears order.
+        self.cli("move", second, "--before", first)
+        self.assertIn("order", self.task(second))
+        self.cli("requeue", second)
+        self.assertNotIn("order", self.task(second))
+
+        # Move again, claim, submit, reject clears order.
+        self.cli("move", second, "--before", first)
+        self.assertEqual(self.cli("claim", "codex").stdout.strip(), second)
+        self.cli("submit", second, "--result", "done")
+        self.cli("reject", second, "--note", "fix")
+        self.assertNotIn("order", self.task(second))
+        # Now first is older than second (both pri 2, no order), so first claims first.
+        self.assertEqual(self.cli("claim", "codex").stdout.strip(), first)
+
+        # Snapshot drops null/invalid order fields if present on disk.
+        self.write_task(second, order=None)
+        snap_second = next(t for t in self.data("snapshot")["tasks"] if t["id"] == second)
+        self.assertNotIn("order", snap_second)
+
+    def test_move_bad_ids_flags_and_non_queued_states_are_atomic(self):
+        q1 = self.add("--to", "codex")
+        q2 = self.add("--to", "codex")
+        other = self.add("--to", "codex")
+        before = self.snapshot()
+
+        # Bad IDs, missing IDs, same ID.
+        for args in (
+            ("move", "bad", "--before", q1),
+            ("move", "../../escape", "--before", q1),
+            ("move", q1, "--before", "bad"),
+            ("move", q1, "--after", "../../escape"),
+            ("move", "T-9999", "--before", q1),
+            ("move", q1, "--after", "T-9999"),
+            ("move", q1, "--before", q1),
+            ("move", q1, "--after", q1),
+        ):
+            self.cli(*args, code=1)
+            self.assertEqual(before, self.snapshot(), args)
+
+        # Missing or conflicting placement flags.
+        for args in (
+            ("move", q1),
+            ("move", q1, "--before", q2, "--after", q2),
+        ):
+            self.cli(*args, code=2)
+            self.assertEqual(before, self.snapshot(), args)
+
+        # Every non-queued status refused as either source or target.
+        for status in ("running", "review", "blocked", "done", "failed", "cancelled"):
+            self.write_task(other, status=status)
+            snap = self.snapshot()
+            for args in (
+                ("move", other, "--before", q1),
+                ("move", q1, "--after", other),
+            ):
+                self.cli(*args, code=1)
+                self.assertEqual(snap, self.snapshot(), (status, args))
 
 
 if __name__ == "__main__":

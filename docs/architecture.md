@@ -89,7 +89,7 @@ Only one frontend (`tmux`, `app`, or `headless`) may own a team at a time, coord
 ### Task schema
 
 Each task file (`state/tasks/T-XXXX.json`) stores:
-- Identity and routing: `id`, `title`, `body`, `to`, `from`, `priority` (`1`-`3`), `effort` (`low|medium|high`), `deps`, `files`, `cwd`, `accept`.
+- Identity and routing: `id`, `title`, `body`, `to`, `from`, `priority` (`1`-`3`), optional `order` (set by `orch move`), `effort` (`low|medium|high`), `deps`, `files`, `cwd`, `accept`.
 - Execution metadata: `model_override`, `model` (what it actually ran on), `run_effort`, `attempts`, `runs` (list of `{"agent", "model", "effort", "started", "finished", "outcome"}`).
 - State and output: `status`, `created`, `updated`, `started`, `finished`, `notes`, `result`.
 
@@ -109,7 +109,7 @@ Each task file (`state/tasks/T-XXXX.json`) stores:
 ```
 
 Notes:
-- `orch claim` selects the highest-priority (lowest `priority` number), oldest `queued` task assigned to the worker or `any` whose `deps` are all `done`.
+- `orch claim` selects the next `queued` task in `(priority, order or created, id)` order assigned to the worker or `any` whose `deps` are all `done`.
 - If the claiming agent is disabled in the registry, `orch claim` exits `3` without claiming. Disabling an agent does not abort a task that is already `running`.
 - `orch submit`, `orch fail`, and `orch block` require the task to still be `running`; otherwise they leave the task unchanged and exit `5`.
 - Any non-`running` task can be moved to `state/trash/` with `orch rm` and brought back to its prior status with `orch restore`.
@@ -137,7 +137,7 @@ Each worker pane runs `bin/worker <agent-id> <run_id>` for any registered agent:
 `bin/team run` supervises enabled `bin/worker` processes in the foreground without `tmux`:
 
 1. **Lock and stale cleanup**: acquires `state/team.json` as `app` or `headless` with its own PID (exits `6` if another live run holds it). If `state/team.json` held a stale previous run, terminates leftover worker process groups from that run before spawning new workers.
-2. **Process supervision**: starts `bin/worker <id> <run>` in its own session (`start_new_session=True`) for each enabled agent. Every second, checks `settings.json` and `config.sh` timestamps to reload the registry, spawns workers for newly enabled agents, and restarts exited workers with exponential backoff (`1` s to `30` s, reset to `1` s after `60` s of healthy running). Disabling an agent leaves its worker process to detect the change and stop claiming on its own.
+2. **Process supervision**: starts `bin/worker <id> <run>` in its own session (`start_new_session=True`) for each enabled agent (skipping `claude`-type agents and agents whose program name is `claude` when `--skip-claude` is set). Every second, checks `settings.json` and `config.sh` timestamps to reload the registry, spawns workers for newly enabled agents, and restarts exited workers with exponential backoff (`1` s to `30` s, reset to `1` s after `60` s of healthy running). Disabling an agent leaves its worker process to detect the change and stop claiming on its own.
 3. **Structured output**: streams worker output and supervisor lifecycle events as flushed JSON lines on stdout (`started`, `worker_started`, `worker_output`, `worker_exited`, `stopping`, `stopped`).
 4. **Shutdown and lock loss**: on `SIGTERM`, `SIGINT`, `SIGHUP`, closed stdout pipe, or stdin EOF (with `--stdin-guard`), sends `SIGTERM` to its workers, waits up to `10` s so active tasks requeue cleanly, sends `SIGKILL` to remaining worker process groups, releases the lock, and exits `0`. If another run takes the lock with `--force`, `bin/team` stops its workers without releasing `state/team.json` and exits `7`.
 

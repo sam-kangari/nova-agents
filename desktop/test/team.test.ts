@@ -223,3 +223,37 @@ test("a listener that throws does not stop the others", async (t) => {
   assert.ok(seen.includes("started") && events.length > 0);
   off();
 });
+
+test("never starts Claude workers, including custom and newly enabled ones", async (t) => {
+  const { ws, team, events, workers, nothingLeft } = setup(t);
+  await ws.run("agent", "enable", "sonnet");
+  await ws.run("agent", "add", "c1", "--type", "custom", "--command", "claude -p");
+  await ws.run("agent", "add", "c2", "--type", "custom", "--command", `${join(ws.fakeBin, "claude")} -p`, "--disabled");
+  const anyTask = await ws.run("add", "--to", "any", "--title", "Any work");
+  const sonnetTask = await ws.run("add", "--to", "sonnet", "--title", "Sonnet work");
+
+  assert.deepEqual(await team.start(), { status: "running" });
+  await waitFor(
+    () => events.some((e) => e.type === "worker_output" && e.text.includes("submitted for review")),
+    "the any task to be submitted by codex",
+  );
+
+  // Enable a custom claude agent and gemini while running.
+  await ws.run("agent", "enable", "c2");
+  await ws.run("agent", "enable", "gemini");
+  await waitFor(
+    () => events.some((e) => e.type === "worker_started" && e.agent === "gemini"),
+    "gemini worker to start",
+  );
+  await sleep(1200);
+
+  const pids = [...workers(), ...ws.pids()];
+  assert.deepEqual(await team.stop(), { status: "off" });
+  await nothingLeft(pids);
+
+  const startedAgents = new Set(events.flatMap((e) => (e.type === "worker_started" ? [e.agent] : [])));
+  assert.deepEqual(startedAgents, new Set(["codex", "gemini"]));
+  assert.equal((await ws.task(anyTask)).to, "codex");
+  assert.equal((await ws.task(anyTask)).status, "review");
+  assert.equal((await ws.task(sonnetTask)).status, "queued");
+});

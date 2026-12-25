@@ -80,6 +80,15 @@ test("sendBack needs a note and bad values never reach the engine", async (t) =>
     await ws.engine.setModel("--json", "high", { reset: true }),
     await ws.engine.setConfig("worker.poll", "--reset" as unknown as number),
     await ws.engine.setArchitect({ provider: "--reset" as unknown as "codex" }),
+    await ws.engine.move("--before=T-0001", { before: id }),
+    await ws.engine.move(id, { before: "--after=T-0002" }),
+    await ws.engine.move(id, {} as unknown as { before: string }),
+    await ws.engine.move(id, { before: id, after: id } as unknown as { before: string }),
+    await ws.engine.addAgent({ id: "--type=codex", type: "ollama", model: "qwen" }),
+    await ws.engine.addAgent({ id: "local", type: "claude" as unknown as "ollama", model: "qwen" }),
+    await ws.engine.addAgent({ id: "local", type: "ollama", model: "" }),
+    await ws.engine.addAgent({ id: "local", type: "ollama", model: "--reset" }),
+    await ws.engine.removeAgent("--force"),
   ]) {
     refused(result);
   }
@@ -129,6 +138,39 @@ test("every action changes the board", async (t) => {
 
   ok(await ws.engine.setArchitect({ reset: true }));
   assert.equal(JSON.parse(await ws.run("architect", "--json")).model, null);
+});
+
+test("move, addAgent, and removeAgent update the board", async (t) => {
+  const ws = workspace(t);
+  const first = ok(await ws.engine.add({ title: "First", to: "codex", priority: 1 }));
+  const second = ok(await ws.engine.add({ title: "Second", to: "gemini", priority: 3 }));
+  const third = ok(await ws.engine.add({ title: "Third", to: "codex", priority: 2 }));
+
+  ok(await ws.engine.move(second, { before: first }));
+  assert.equal((await ws.task(second)).priority, 1);
+  ok(await ws.engine.move(third, { after: second }));
+  assert.equal((await ws.task(third)).priority, 1);
+
+  const movedBoard = JSON.parse(await ws.run("snapshot", "--json")) as { tasks: Array<{ id: string; order?: number }> };
+  const byId = Object.fromEntries(movedBoard.tasks.map((item) => [item.id, item]));
+  assert.equal(typeof byId[second].order, "number");
+  assert.equal(typeof byId[third].order, "number");
+  assert.equal("order" in byId[first], false);
+  assert.ok(byId[second].order! < byId[third].order! && byId[third].order! < (await ws.task(first)).created);
+  refused(await ws.engine.move(first, { before: first }), 1);
+
+  ok(await ws.engine.addAgent({ id: "local", type: "ollama", model: "qwen2.5-coder:14b" }));
+  ok(await ws.engine.addAgent({ id: "studio", type: "lmstudio", model: "llama-3" }));
+  let board = JSON.parse(await ws.run("snapshot", "--json")) as Snapshot;
+  const local = board.agents.find((agent) => agent.id === "local");
+  assert.equal(local?.type, "ollama");
+  assert.equal(local?.models.medium.model, "qwen2.5-coder:14b");
+  assert.equal(board.agents.find((agent) => agent.id === "studio")?.type, "lmstudio");
+
+  ok(await ws.engine.removeAgent("local"));
+  refused(await ws.engine.removeAgent("codex"), 1);
+  board = JSON.parse(await ws.run("snapshot", "--json")) as Snapshot;
+  assert.equal(board.agents.find((agent) => agent.id === "local"), undefined);
 });
 
 test("inherited engine variables are removed", async (t) => {

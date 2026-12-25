@@ -205,6 +205,17 @@ class DataTests(Board):
         why = {t["id"]: data.reason(t, app.by_id, app.agents, app.now) for t in app.tasks}
         self.assertEqual((why["T-0008"], why["T-0009"]), ("lane offline", "ready"))
 
+    def test_queue_order_respects_priority_order_created_and_id(self):
+        self.task("T-0001", "queued", priority=2, created=100.0)
+        self.task("T-0002", "queued", priority=2, created=200.0, order=0)
+        self.task("T-0003", "queued", priority=2, created=50.0, order=150.0)
+        self.task("T-0004", "queued", priority=1, created=300.0)
+        self.task("T-0005", "queued", priority=2, created=100.0, order=None)
+        app = self.app()
+        expected = ["T-0004", "T-0002", "T-0001", "T-0005", "T-0003"]
+        self.assertEqual([t["id"] for t in data.groups(app.tasks)[0]], expected)
+        self.assertEqual([t["id"] for t in data.columns(app.tasks)[0]], expected)
+
     def test_agent_rows(self):
         self.seed()
         app = self.app()

@@ -123,7 +123,7 @@ export class Team {
     const run = randomUUID();
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = this.engine.spawnTeam(["run", "--owner=app", `--run=${run}`, "--stdin-guard"]);
+      child = this.engine.spawnTeam(["run", "--owner=app", `--run=${run}`, "--stdin-guard", "--skip-claude"]);
     } catch (error) {
       this.set({ status: "failed", message: (error as Error).message });
       return Promise.resolve(this.current);

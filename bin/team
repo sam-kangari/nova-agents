@@ -223,6 +223,17 @@ class Team:
                 worker["next"] = time.monotonic() + worker["delay"]
                 worker["delay"] = min(30, worker["delay"] * 2)
 
+    def skip_agent(self, agent):
+        if not getattr(self.args, "skip_claude", False):
+            return False
+        if agent.get("type") == "claude":
+            return True
+        program = agent.get("bin") if isinstance(agent.get("bin"), str) else ""
+        if not program and isinstance(agent.get("command"), str):
+            parts = agent["command"].split()
+            program = parts[0] if parts else ""
+        return Path(program).name == "claude"
+
     def tick(self):
         try:
             team = self.read_team()
@@ -256,7 +267,7 @@ class Team:
         for agent in self.agents:
             if self.stopping:
                 break
-            if not agent["enabled"]:
+            if not agent["enabled"] or self.skip_agent(agent):
                 continue
             aid = agent["id"]
             worker = self.workers.setdefault(aid, {"proc": None, "delay": 1, "next": 0})
@@ -362,6 +373,7 @@ def main():
     run.add_argument("--owner", choices=("app", "headless"), default="headless")
     run.add_argument("--run")
     run.add_argument("--stdin-guard", action="store_true")
+    run.add_argument("--skip-claude", action="store_true")
     return Team(parser.parse_args()).main()
 
 

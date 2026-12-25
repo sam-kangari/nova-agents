@@ -31,6 +31,8 @@ export interface Task {
   from: string;
   status: Status;
   priority: number;
+  /** Set once the task was moved. The queue runs by priority, then order or created, then id. */
+  order?: number;
   effort: Effort;
   model: string | null;
   model_override: string | null;
@@ -172,6 +174,12 @@ export interface Retry {
   model?: string;
 }
 
+export interface NewAgent {
+  id: string;
+  type: "ollama" | "lmstudio";
+  model: string;
+}
+
 export type ModelChange = { reset: true } | { model?: string; effort?: RunEffort };
 
 export type ArchitectChoice =
@@ -197,6 +205,11 @@ export interface Actions {
   /** `null` goes back to the value from config.sh. */
   setConfig<K extends ConfigKey>(key: K, value: ConfigValues[K] | null): Promise<Result>;
   setArchitect(choice: ArchitectChoice): Promise<Result>;
+  /** Puts a queued task next to another queued one and gives it the same priority. */
+  move(id: string, place: { before: string } | { after: string }): Promise<Result>;
+  /** Adds a local model as an agent. */
+  addAgent(agent: NewAgent): Promise<Result>;
+  removeAgent(agent: string): Promise<Result>;
 }
 
 export interface BoardState {
@@ -234,29 +247,94 @@ export interface Discovery {
   clis: Record<string, string | null>;
 }
 
+/** The architect's own command line, running in the terminal panel. */
+export type ArchitectState =
+  | { status: "off" }
+  | { status: "running"; provider: Provider }
+  | { status: "ended"; code: number }
+  | { status: "failed"; message: string };
+
+export interface TaskChangesView {
+  /** A best guess: the uncommitted git changes inside the task's files. */
+  diff: string;
+  truncated: boolean;
+  /** Set when there is nothing to show, for example when the folder has no git. */
+  problem: string | null;
+}
+
+export interface OpenProject {
+  path: string;
+  name: string;
+}
+
+export type QuitChoice = "keep" | "stop" | "cancel";
+
+/** Every `on...` returns a function that stops listening. */
+type Listen<T> = (listener: (value: T) => void) => () => void;
+
 /**
- * What the window can call and listen to. The main process implements it.
- * Nudges stay in the main process, which types them into the terminal.
+ * What the window can call and listen to, as `window.nova`. The main process
+ * checks every value again. Nudges stay in the main process, which types them
+ * into the terminal while this app runs the team.
  */
 export interface Bridge {
   actions: Actions;
   board: {
     current(): Promise<BoardState>;
-    onChange(listener: (state: BoardState) => void): () => void;
+    onChange: Listen<BoardState>;
   };
   team: {
     start(): Promise<TeamState>;
     stop(): Promise<TeamState>;
     state(): Promise<TeamState>;
     output(agent: string): Promise<string[]>;
-    onState(listener: (state: TeamState) => void): () => void;
-    onEvent(listener: (event: TeamEvent) => void): () => void;
+    onState: Listen<TeamState>;
+    onEvent: Listen<TeamEvent>;
+  };
+  architect: {
+    state(): Promise<ArchitectState>;
+    /** Starts the chosen CLI, with a first goal if there is one. */
+    start(size: { cols: number; rows: number }, goal?: string): Promise<ArchitectState>;
+    stop(): Promise<ArchitectState>;
+    /** Pastes the text into the running CLI and presses Enter. */
+    sendGoal(text: string): Promise<Result>;
+    /** What the terminal printed so far, for a window that was opened again. */
+    history(): Promise<string>;
+    write(data: string): void;
+    resize(cols: number, rows: number): void;
+    /** Tells main how many characters are drawn, so it can slow a flood down. */
+    drawn(characters: number): void;
+    onData: Listen<string>;
+    onState: Listen<ArchitectState>;
+  };
+  task: {
+    /** The newest part of the task's log. */
+    log(id: string): Promise<{ text: string; truncated: boolean }>;
+    changes(id: string): Promise<TaskChangesView>;
   };
   projects: {
     list(): Promise<RecentProject[]>;
+    /** Null while the welcome screen is shown. */
+    current(): Promise<OpenProject | null>;
+    /** Shows the system folder dialog. Null when it was closed. */
+    choose(): Promise<{ path: string; status: ProjectStatus } | null>;
     inspect(folder: string): Promise<ProjectStatus>;
-    add(folder: string): Promise<void>;
+    /** Only a folder from `choose` or `list` can be opened. */
+    open(folder: string): Promise<{ ok: true } | { ok: false; message: string }>;
+    /** Goes back to the welcome screen. Refused while the team runs. */
+    close(): Promise<{ ok: true } | { ok: false; message: string }>;
     remove(folder: string): Promise<void>;
+    onOpen: Listen<OpenProject | null>;
   };
-  discover(): Promise<Discovery>;
+  tools: {
+    discover(): Promise<Discovery>;
+    /** Models installed in Ollama. Empty when it is missing or not running. */
+    localModels(): Promise<string[]>;
+  };
+  app: {
+    copy(text: string): Promise<void>;
+    /** The user wants to quit while agents work. Answer with `answerQuit`. */
+    onQuitRequest: Listen<void>;
+    answerQuit(choice: QuitChoice): void;
+  };
 }

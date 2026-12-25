@@ -1,5 +1,6 @@
 """Reads the file based board and turns it into rows. Nothing here draws or writes."""
 import json
+import math
 import os
 import re
 import time
@@ -116,6 +117,10 @@ def normalise(task):
     t["priority"] = number(t.get("priority"), 2)
     for key in ("created", "updated", "started", "finished"):
         t[key] = number(t.get(key))
+    if "order" in t:
+        order = t["order"]
+        if not (isinstance(order, (int, float)) and not isinstance(order, bool) and math.isfinite(order)):
+            t.pop("order", None)
     for key in ("deps", "files"):
         t[key] = [str(x) for x in t.get(key) or []] if isinstance(t.get(key), list) else []
     t["notes"] = [n for n in t.get("notes") or [] if isinstance(n, dict)] if isinstance(t.get("notes"), list) else []
@@ -263,9 +268,16 @@ def duration(seconds):
     return "%dd%02dh" % (s // 86400, s % 86400 // 3600)
 
 
+def _queue_order(t):
+    value = t.get("order")
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return value
+    return t["created"]
+
+
 def _order(t):
     if t["status"] == "queued":
-        return (0, t["priority"], t["created"], t["id"])
+        return (0, t["priority"], _queue_order(t), t["id"])
     return (1, 0, -(t["finished"] if t["status"] in ("done", "cancelled") and t["finished"] else t["updated"]), t["id"])
 
 

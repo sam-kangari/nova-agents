@@ -11,6 +11,7 @@ import type {
   ConfigValues,
   Effort,
   ModelChange,
+  NewAgent,
   NewTask,
   Result,
   Retry,
@@ -24,6 +25,7 @@ const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
 const EFFORTS = ["low", "medium", "high"];
 const RUN_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"];
 const PROVIDERS = ["claude", "codex", "gemini"];
+const LOCAL_AGENT_TYPES = ["ollama", "lmstudio"];
 const CONFIG_KEYS = ["dashboard.motion", "dashboard.agents", "worker.poll", "worker.timeout_min"];
 
 export interface EngineOptions {
@@ -232,5 +234,31 @@ export class Engine implements Actions {
       if (choice.effort !== undefined) args.push(`--effort=${oneOf(choice.effort, RUN_EFFORTS, "a run effort")}`);
       return { args };
     });
+  }
+
+  move(id: string, place: { before: string } | { after: string }): Promise<Result> {
+    return this.action(() => {
+      const src = taskId(id);
+      check(typeof place === "object" && place !== null, "choose a task to place next to");
+      const hasBefore = "before" in place && place.before !== undefined;
+      const hasAfter = "after" in place && place.after !== undefined;
+      check(hasBefore !== hasAfter, "choose either before or after");
+      const target = taskId(hasBefore ? (place as { before: string }).before : (place as { after: string }).after);
+      return { args: ["move", src, hasBefore ? `--before=${target}` : `--after=${target}`] };
+    });
+  }
+
+  addAgent(agent: NewAgent): Promise<Result> {
+    return this.action(() => {
+      check(typeof agent === "object" && agent !== null, "an agent is required");
+      const id = agentId(agent.id);
+      const type = oneOf(agent.type, LOCAL_AGENT_TYPES, "a local agent type");
+      check(typeof agent.model === "string" && MODEL.test(agent.model), `not a model name: ${agent.model}`);
+      return { args: ["agent", "add", id, `--type=${type}`, `--model=${agent.model}`] };
+    });
+  }
+
+  removeAgent(agent: string): Promise<Result> {
+    return this.action(() => ({ args: ["agent", "rm", agentId(agent)] }));
   }
 }
