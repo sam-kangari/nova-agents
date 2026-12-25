@@ -1,6 +1,6 @@
 # Commands reference
 
-This page documents the `nova-agents` launcher (`start.sh`) and the `orch` task and message bus CLI (`bin/orch`).
+This page documents the `nova-agents` launcher (`start.sh`), the `orch` task and message bus CLI (`bin/orch`), and the headless worker supervisor (`bin/team`).
 
 ## Launcher (`nova-agents`)
 
@@ -21,6 +21,8 @@ Aliases for `kill`: `stop`, `close`, `quit`, `exit`.
 Behavior notes:
 - Inside an existing `tmux` session, the team opens as a `nova-agents` window in your current session. Outside `tmux`, it starts a dedicated session (`ORCH_SESSION`, default `nova-orch`).
 - If a team is already running with a different architect and you pass `--architect NAME`, the launcher saves the new choice and tells you to run `nova-agents restart` to switch panes.
+- Before opening or closing panes, `start.sh` checks `orch team --json`. If a live `app` or `headless` team holds the lock, `start.sh` prints `team held by <owner> run <run>; use that frontend to stop it` to stderr and exits `6` without opening or stopping anything (`nova-agents kill` also refuses to stop an `app` or `headless` team).
+- `start.sh` acquires the team lock as `tmux`, and `bin/architect` re-acquires for the same run with its own PID while open. When `ORCH_FRONTEND=app` is set, `bin/architect` skips acquiring the `tmux` lock, skips closing the team on exit, and skips interactive prompts (exiting with the CLI's exit code, or `127` if the CLI binary is missing).
 
 ## Board CLI (`orch`)
 
@@ -61,7 +63,20 @@ Print the last `N` events (default `30`) from `state/events.jsonl`.
 Show per-lane and overall metrics (`done`, `failed`, `review`, `queued`, `rework`, `avg_seconds`, `busy_seconds`) and a 24-hour completion histogram (`per_hour`, oldest hour first). `rework` counts `reject` events.
 
 #### `orch reset --yes`
-Archive the current `state/` folder to `archive/YYYYMMDD-HHMMSS/` and initialize a clean board. `--yes` is required.
+Archive the current `state/` folder to `archive/YYYYMMDD-HHMMSS/` and initialize a clean board. `--yes` is required. Keeps `state/.lock`, `state/.counter`, and `state/team.json` in place.
+
+#### `orch snapshot --json [--events N]`
+Read the board, config, agent registry, heartbeats, team status, and recent events under the board lock (`state/.lock`) and print one JSON object (`schema: 1`).
+- `--json` is required.
+- `--events N`: number of recent events to include (`0` to `1000`, default `100`, newest last; exits `1` if out of range).
+- Returns `{"schema", "now", "project", "team", "architect", "agents", "tasks", "counts", "config", "events"}`:
+  - `project`: `{"name", "root"}` resolved from `ORCH_PROJECT_ROOT`.
+  - `team`: same structure as `orch team --json`.
+  - `architect`: `orch architect --json` fields plus `heartbeat` (`null` if absent).
+  - `agents`: `orch agent --json` entries, each with `heartbeat` (`null` if absent) and `models` (`low`, `medium`, `high`).
+  - `tasks`: valid task objects sorted by `id` (unreadable or invalid task files are skipped rather than failing).
+  - `counts`: counts for every status (`queued`, `running`, `review`, `blocked`, `done`, `failed`, `cancelled`).
+  - `config`: same structure as `orch config --json`.
 
 ### Task creation and editing
 
@@ -153,7 +168,28 @@ Print queued messages for `AGENT` and clear its inbox file. Pass `--peek` to rea
 Update `state/agents/<agent>.json`. When `--announce` is set with `--note`, also appends a `status` event to `events.jsonl`.
 
 #### `orch nudge AGENT TEXT...`
-Send literal keystrokes followed by `Enter` to the interactive `tmux` pane whose `@orch_role` matches `AGENT`.
+Deliver text to an interactive agent:
+- If a live team lock in `state/team.json` has an `owner` other than `tmux` (such as `headless` or `app`), `orch nudge` skips `tmux`, writes a `nudge` event to `state/events.jsonl`, and prints `nudged`. An external frontend can watch `state/events.jsonl` for `type == "nudge"`.
+- Otherwise, sends literal keystrokes followed by `Enter` to the `tmux` pane whose `@orch_id` matches `ORCH_SESSION` (default `nova-orch`) and `@orch_role` matches `AGENT`, writes the `nudge` event, and prints `nudged <agent>` (exits `1` if no matching pane is found).
+
+### Team ownership
+
+#### `orch team [--json]`
+Show the active frontend lock from `state/team.json`.
+- Prints `no team` when no record exists, or `<owner> <run> pid <pid> (live|stale)`.
+- `--json`: prints `{"live": bool, "owner": ..., "run": ..., "pid": ..., "started": ...}` with `null` values when free.
+- A record is `live` if `started` is less than 30 seconds ago, or if `pid` still exists (`os.kill(pid, 0)` succeeds or raises `PermissionError`); otherwise it is `stale`.
+
+#### `orch team acquire --owner OWNER --run RUN --pid PID [--force]`
+Acquire the team lock in `state/team.json` and append a `team` event. Refused (exit `1`) when `ORCH_AGENT` is a worker lane.
+- `--owner`: `tmux`, `app`, or `headless` (required).
+- `--run`: run ID matching `[A-Za-z0-9._-]{1,64}` (required).
+- `--pid`: positive integer PID up to `2^31 - 1` (required).
+- `--force`: take over the lock even if held by another live run.
+- Succeeds when the lock is free, stale, or already held by the same `run` (updates `owner` and `pid`, keeping `started`). Exits `6` with `orch: team held by <owner> run <run>` on stderr if held by another live run without `--force`.
+
+#### `orch team release --run RUN`
+Remove `state/team.json` and append a `team` event if the stored `run` matches `RUN`. Exits `0` with no change if the record is missing or belongs to another run. Refused (exit `1`) when `ORCH_AGENT` is a worker lane.
 
 ### Agents and runtime settings
 
@@ -223,6 +259,23 @@ Save a model and/or run effort for any registered `LANE` (built-in or added) at 
 
 #### `orch model LANE EFFORT --reset`
 Clear the `$ORCH_HOME/settings.json` override for that lane and effort tier so it falls back to `config.sh` (or unset for `ollama`, `lmstudio`, and `custom`).
+
+## Headless team (`bin/team`)
+
+`bin/team` is a foreground Python supervisor that runs enabled `bin/worker` processes directly without `tmux`.
+
+#### `bin/team run [--owner app|headless] [--run ID] [--stdin-guard]`
+- `--owner`: lock owner recorded in `state/team.json` (`app` or `headless`, default `headless`).
+- `--run ID`: run identifier (default: generated UUID hex).
+- `--stdin-guard`: stop cleanly when stdin reaches EOF.
+- Acquires the team lock with its own PID (exits `6` if another live run holds it). If a stale previous run existed in `state/team.json`, terminates any leftover worker process groups from that run before spawning new ones.
+- Starts `bin/worker <id> <run>` in its own session (`start_new_session=True`) for each enabled agent from `orch agent --json`.
+- Polls every second: reloads agents when `settings.json` or `config.sh` changes, starts newly enabled workers, and restarts exited workers with exponential backoff (`1` s, `2` s, `4` s, ... up to `30` s; resets to `1` s after `60` s of running). Disabling an agent does not stop its worker from `bin/team` (the worker detects `settings.json` changes itself).
+- Writes one flushed JSON line per event to stdout (`{"ts", "type", "run", ...}`) with types `started`, `worker_started` (`agent`, `pid`), `worker_output` (`agent`, `text`), `worker_exited` (`agent`, `code`), `stopping`, and `stopped`. Errors go to stderr.
+- Exit behavior:
+  - `SIGTERM`, `SIGINT`, `SIGHUP`, closed stdout pipe, or stdin EOF (with `--stdin-guard`): sends `SIGTERM` to its workers, waits up to `10` s so active tasks can requeue, sends `SIGKILL` to remaining worker process groups, releases the team lock, emits `stopped`, and exits `0`.
+  - Lock lost (another run took `state/team.json` with `--force`): stops its workers without releasing `state/team.json`, emits `stopped`, and exits `7`.
+  - Exits `1` after 10 consecutive read failures or an unexpected supervisor error.
 
 ## Dashboard keys
 

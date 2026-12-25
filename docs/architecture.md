@@ -1,6 +1,6 @@
 # Architecture
 
-Nova Agents coordinates a lead agent and multiple headless builder workers using plain JSON files on disk, Unix file locking, and a multi-pane `tmux` layout.
+Nova Agents coordinates a lead agent and multiple headless builder workers using plain JSON files on disk, Unix file locking, and either a multi-pane `tmux` layout or a headless foreground supervisor (`bin/team`).
 
 ## Workspace layout
 
@@ -27,7 +27,7 @@ Window and pane metadata are stored in `tmux` user options (`@orch_id`, `@orch_r
 - Worker lanes keep their own IDs (`codex`, `gemini`, `sonnet`, plus any added agents). Keeping `architect` separate allows running Codex as the architect alongside the `codex` worker lane without colliding on claims or heartbeats.
 - `claude` remains accepted everywhere as an alias for `architect` (`--to claude`, `inbox claude`, `hb claude`, `--from claude`, `ORCH_AGENT=claude`) and is normalized on write. Legacy records using `claude` are read as `architect`.
 - The single source of truth for the lead playbook is `claude/skills/orchestrator/SKILL.md`. Claude receives it as a skill in `.claude/skills/orchestrator/SKILL.md`; `bin/architect` instructs Codex and Gemini architects to read that file before acting.
-- `bin/architect` exports `ORCH_AGENT=architect`, sends heartbeats with `provider`, `model`, and `effort`, and handles exit behavior: if the architect exits cleanly (`0`) with no `running` tasks, the team closes automatically; otherwise it prompts before closing and requeues interrupted tasks.
+- `bin/architect` exports `ORCH_AGENT=architect`, sends heartbeats with `provider`, `model`, and `effort`, and handles exit behavior: in `tmux` mode it re-acquires the team lock for the current run with its own PID, closes the team automatically if the architect exits cleanly (`0`) with no `running` tasks, and otherwise prompts before closing. With `ORCH_FRONTEND=app`, it skips team locking, close-on-exit, and exit prompts, exiting directly with the CLI's exit code (`127` if the CLI binary is missing).
 
 ## Agent registry
 
@@ -53,6 +53,7 @@ All mutable state lives under `$ORCH_HOME/state/` (git-ignored):
   state/
     .lock                 fcntl.flock exclusive lock file for all writes
     .counter              monotonic integer counter for T-XXXX task IDs
+    team.json             active frontend lock (owner, run, pid, started)
     events.jsonl          append-only JSON lines event log
     tasks/
       T-0001.json         one JSON file per active or finished task
@@ -71,8 +72,19 @@ All mutable state lives under `$ORCH_HOME/state/` (git-ignored):
 ### Locking and atomicity
 
 - Every mutation in `bin/orch` acquires an exclusive `fcntl.flock` lock on `state/.lock`.
-- Task files, agent heartbeats, and `settings.json` are written to a `.tmp` file and moved into place with `os.replace`.
+- Task files, agent heartbeats, `state/team.json`, and `settings.json` are written to a `.tmp` file and moved into place with `os.replace`.
 - Task IDs come from `state/.counter` and are never reused, even after `orch rm` or `orch cancel`.
+- `orch reset --yes` keeps `state/.lock`, `state/.counter`, and `state/team.json` in place.
+- `orch snapshot --json` reads `team.json`, `architect`, `agents`, `tasks`, `counts`, `config`, and recent `events` under a single `state/.lock` acquisition so external frontends receive a consistent board view.
+
+## Team lock
+
+Only one frontend (`tmux`, `app`, or `headless`) may own a team at a time, coordinated via `state/team.json` (`{"owner", "run", "pid", "started"}`):
+
+- **Live vs stale**: a lock record is considered **live** if `started` is less than 30 seconds ago or `pid` still exists (`os.kill(pid, 0)` succeeds or raises `PermissionError`); otherwise it is **stale**.
+- **Acquire and release**: `orch team acquire` succeeds when free, stale, or already held by the same `run` (updating `owner` and `pid` while keeping `started`). Another live run is refused with exit `6` unless `--force` is given. `orch team release --run R` removes `team.json` only when `run` matches `R`. Worker lanes (`ORCH_AGENT` in the registry) are blocked from acquiring or releasing.
+- **Launcher coordination**: `start.sh` checks `orch team --json` before opening or closing panes and exits `6` if a live `app` or `headless` run holds the lock (`nova-agents kill` also refuses to stop a non-`tmux` run). Before opening panes, `start.sh` acquires the lock as `tmux`, and `bin/architect` re-acquires the same run with its own PID so ownership stays alive for the lifetime of the architect pane.
+- **Nudge routing**: `orch nudge` inspects `team.json` under the board lock; when a live non-`tmux` frontend holds the lock, it logs the `nudge` event to `state/events.jsonl` and prints `nudged` without invoking `tmux`.
 
 ### Task schema
 
@@ -119,6 +131,15 @@ Each worker pane runs `bin/worker <agent-id> <run_id>` for any registered agent:
 5. **5-second watch loop**: every 5 seconds while the subprocess runs, the worker refreshes the `working` heartbeat, checks whether `worker.timeout_min` has elapsed, and checks the task's current status; if it is no longer `running` (for example after `orch cancel`), it kills the subprocess tree and returns to polling without calling `submit` or `fail`.
 6. **Result extraction**: strips ANSI escape sequences and echoed prompt text, extracts the last `## RESULT` heading (or the last 40 lines if missing), and calls `orch submit` or `orch fail`.
 7. **Shutdown cleanup**: on `INT`, `TERM`, or `HUP`, kills any active child process tree, requeues the active task, notifies `architect`, and sets the worker heartbeat to `offline`.
+
+## Headless team (`bin/team`)
+
+`bin/team run` supervises enabled `bin/worker` processes in the foreground without `tmux`:
+
+1. **Lock and stale cleanup**: acquires `state/team.json` as `app` or `headless` with its own PID (exits `6` if another live run holds it). If `state/team.json` held a stale previous run, terminates leftover worker process groups from that run before spawning new workers.
+2. **Process supervision**: starts `bin/worker <id> <run>` in its own session (`start_new_session=True`) for each enabled agent. Every second, checks `settings.json` and `config.sh` timestamps to reload the registry, spawns workers for newly enabled agents, and restarts exited workers with exponential backoff (`1` s to `30` s, reset to `1` s after `60` s of healthy running). Disabling an agent leaves its worker process to detect the change and stop claiming on its own.
+3. **Structured output**: streams worker output and supervisor lifecycle events as flushed JSON lines on stdout (`started`, `worker_started`, `worker_output`, `worker_exited`, `stopping`, `stopped`).
+4. **Shutdown and lock loss**: on `SIGTERM`, `SIGINT`, `SIGHUP`, closed stdout pipe, or stdin EOF (with `--stdin-guard`), sends `SIGTERM` to its workers, waits up to `10` s so active tasks requeue cleanly, sends `SIGKILL` to remaining worker process groups, releases the lock, and exits `0`. If another run takes the lock with `--force`, `bin/team` stops its workers without releasing `state/team.json` and exits `7`.
 
 ## Dashboard (`dashboard.py` and `dash/`)
 

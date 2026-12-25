@@ -210,12 +210,16 @@ The `tmux` prefix key is `Ctrl-b` by default (you can change it in your `tmux` c
 | Task `failed` or timed out | Select the task and press `Enter` twice to read the log. Fix the issue, raise effort (`+`) if needed, and press `r` (or `R` with a note). |
 | Card says `quiet` | The worker wrote no output for 60 seconds. Wait briefly for slow commands, check its pane, or press `x` to cancel if stuck. |
 | `needs nova-agents restart` | You added an agent, turned on one without a pane, or changed the architect. Run `nova-agents restart`. |
+| `team held by ...` | Another front end (like a headless `bin/team` run) is already running the team. Stop it from that front end before starting or stopping `nova-agents`. |
 | Keys do nothing | Another pane has focus (only the cyan-border pane gets keys). Click `DASHBOARD` or use `prefix` + arrow keys; press `Esc` if a modal is open, or `q` if in scroll mode. |
 
 ## 9. Safety
 
 - Only run Nova Agents inside a git repository so you can review `git diff` and revert changes.
-- Built-in workers run without asking before each edit or command (`codex` and `agy` run in sandboxes; `sonnet` uses `--permission-mode bypassPermissions`).
+- Workers do not ask before they edit files or run commands.
+- `codex` works inside a sandbox for your project folder.
+- The `gemini` sandbox only covers shell commands. Do not rely on it to keep file edits inside your project.
+- `sonnet` has no sandbox. It runs with `--permission-mode bypassPermissions`.
 - Custom agents (`--type custom`) run directly with your user permissions and no sandbox.
 - Never assign tasks that deploy, push code, delete real data, or handle secrets.
 - Usage counts against your own CLI plans (using Claude as architect and `sonnet` as a worker shares your Claude plan limits).

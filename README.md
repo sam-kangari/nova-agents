@@ -144,7 +144,8 @@ Task lifecycle: `queued -> running -> review -> done` (or `blocked`, `failed`, `
 
 ## Safety
 
-- Built-in `codex` and `gemini` workers run headless with auto-approval inside their CLI sandbox (`codex exec --sandbox workspace-write -c approval_policy=never`, `agy --sandbox --mode auto`).
+- Built-in `codex` workers run headless with auto-approval in a workspace sandbox (`codex exec --sandbox workspace-write -c approval_policy=never`).
+- Built-in `gemini` workers run headless with `agy --no-server --sandbox --mode auto`. The Gemini `--sandbox` covers shell commands; in `agy acp` tests its file tool wrote outside the project folder without asking, so do not rely on it to limit Gemini worker file edits to the project folder.
 - `sonnet` (and added `claude`-type agents) run with `--permission-mode bypassPermissions` so headless Claude can edit files and run commands without prompting, streaming progress through `bin/claude-stream`.
 - `custom` agents run their configured command directly with your user permissions and **no sandbox**.
 - Usage counts against your own CLI subscriptions. Note that running Claude as architect alongside the `sonnet` lane shares your Claude plan's limits.
