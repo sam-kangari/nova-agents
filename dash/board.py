@@ -1,0 +1,89 @@
+"""The kanban board and the full screen task detail."""
+from . import data, panels, ui
+
+
+def agents_strip(app, y, w, rows):
+    """One box per agent with what it runs right now."""
+    canvas = app.canvas
+    each = w // len(rows)
+    for i, row in enumerate(rows):
+        x = i * each
+        size = each if i < len(rows) - 1 else w - x
+        active = row["state"] in data.ACTIVE
+        style = panels.who(row["name"])
+        canvas.box(y, x, 5, size, "%s · %s" % (row["name"].upper(), row["role"]), style, style)
+        icon = ui.SPIN[int(app.now * 10) % len(ui.SPIN)] if active and app.motion else "●" if active else "○"
+        task = row["task"]
+        state = "%s %s%s" % (icon, row["state"], "  " + row["elapsed"] if row["elapsed"] != "-" else "")
+        canvas.put(y + 1, x + 2, state, "ok" if active else "dim", size - 4)
+        canvas.put(y + 2, x + 2, ui.clip(ui.one_line("%s %s" % (task["id"], task["title"])) if task else "-", size - 4), 0 if task else "dim")
+        canvas.put(y + 3, x + 2, ui.clip("%s · %s" % (row["model"], row["effort"]), size - 4), style)
+
+
+def draw_columns(app, y, h, w):
+    canvas = app.canvas
+    cols = data.columns(app.tasks)
+    shown = range(len(cols)) if w >= 70 else [app.col]
+    each = w // len(shown)
+    for slot, i in enumerate(shown):
+        x = slot * each
+        size = each if slot < len(shown) - 1 else w - x
+        active = i == app.col
+        title = "%s %d" % (data.COLUMNS[i], len(cols[i]))
+        if w < 70:
+            title = "‹ %s ›" % title
+        canvas.box(y, x, h, size, title, "title" if active else "border", "sel" if active else "title")
+        items = cols[i]
+        visible = max(0, h - 2)
+        index = next((n for n, t in enumerate(items) if t["id"] == app.sel_id), 0)
+        start = max(0, index - visible + 1)
+        for row, t in enumerate(items[start:start + visible], y + 1):
+            mark = {"failed": "✖", "blocked": "!", "cancelled": "-", "done": "✔", "review": "◎"}.get(t["status"], " ")
+            if t["status"] == "running":
+                mark = ui.SPIN[int(app.now * 10) % len(ui.SPIN)] if app.motion else "▶"
+            effort = t["effort"][:1].upper()
+            if t["id"] == app.sel_id:
+                text = "%s%s %-6s %s %s" % (mark, t["id"][2:], t["to"][:6], effort, ui.one_line(t["title"]))
+                canvas.put(row, x + 1, ui.fit(text, size - 2), "sel")
+                continue
+            bad = "err" if t["status"] in ("failed", "blocked") else 0
+            canvas.put(row, x + 1, mark + t["id"][2:], bad, size - 2)
+            canvas.put(row, x + 7, ui.clip(t["to"], 6), panels.who(t["to"]), size - 8)
+            canvas.put(row, x + 14, effort, panels.effort_style(t["effort"]), size - 15)
+            canvas.put(row, x + 16, ui.clip(ui.one_line(t["title"]), size - 17), bad)
+
+
+def draw(app):
+    canvas = app.canvas
+    h, w = canvas.size()
+    done, total = data.progress(app.tasks)
+    canvas.put(0, 1, "NOVA AGENTS  board", "title")
+    canvas.put(0, max(22, w - 14), "%d/%d done" % (done, total), "ok")
+    y = 1
+    if h >= 30 and w >= 92:
+        agents_strip(app, y, w, data.agent_rows(app.tasks, app.agents, app.now))
+        y += 5
+    rest = h - 1 - y
+    low = rest // 2 if rest >= 14 else 0
+    draw_columns(app, y, rest - low, w)
+    if low:
+        top = y + rest - low
+        split = int(w * 0.55) if w >= 78 else w
+        panels.feed(app, top, 0, low, split)
+        if split != w:
+            panels.detail(app, top, split, low, w - split, app.selected())
+    panels.footer(app,
+                  " ←→ column  ↑↓ select  Enter inspect  n new  e edit  +/- effort  a approve  x cancel  b overview  ? keys  q quit",
+                  " ←→↑↓  Enter  n new  e edit  a approve  b overview  ? keys  q quit",
+                  " b overview  ? keys  q quit")
+
+
+def draw_inspect(app):
+    h, w = app.canvas.size()
+    task = app.selected()
+    panels.detail(app, 0, 0, h - 1, w, task, full=True)
+    other = "task" if app.log_view else "live log"
+    panels.footer(app,
+                  " Enter %s  Esc back  ↑↓ scroll  e edit  a approve  R reject  r requeue  x cancel  D remove  q quit" % other,
+                  " Enter %s  Esc back  ↑↓ scroll  e edit  q quit" % other,
+                  " Enter %s  Esc back" % other)

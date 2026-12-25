@@ -1,0 +1,224 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1009 716" role="img" aria-label="Nova Agents dashboard">
+<rect width="100%" height="100%" rx="10" fill="#16181f"/>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" xml:space="preserve">
+<text x="24.4" y="29" textLength="92.7" fill="#7dcfff" font-weight="600">NOVA&#160;AGENTS</text>
+<text x="134.0" y="29" textLength="126.4" fill="#bb9af7" font-weight="600">architect&#160;codex</text>
+<text x="277.3" y="29" textLength="33.7" fill="#c0caf5" font-weight="600">shop</text>
+<text x="825.3" y="29" textLength="75.9" fill="#9ece6a">●&#160;WORKING</text>
+<text x="918.0" y="29" textLength="67.4" fill="#6b7394">15:03:06</text>
+<text x="16.0" y="47" textLength="202.3" fill="#9ece6a">&#160;1/7&#160;done&#160;██████████████</text>
+<text x="218.3" y="47" textLength="733.4" fill="#6b7394">░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░</text>
+<text x="951.7" y="47" textLength="33.7" fill="#7dcfff" font-weight="600">&#160;14%</text>
+<text x="16.0" y="65" textLength="185.5" fill="#e0af68">&#160;&#160;&#160;&#160;&#160;&#160;1&#160;QUEUED&#160;3&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<rect x="209.9" y="52" width="185.5" height="18" fill="#7dcfff"/>
+<text x="209.9" y="65" textLength="185.5" fill="#1e2430" font-weight="600">&#160;&#160;&#160;&#160;&#160;2&#160;RUNNING&#160;2&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="403.8" y="65" textLength="185.5" fill="#bb9af7" font-weight="600">&#160;&#160;&#160;&#160;&#160;&#160;3&#160;REVIEW&#160;1&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="597.7" y="65" textLength="185.5" fill="#f7768e">&#160;&#160;&#160;&#160;&#160;&#160;4&#160;ISSUES&#160;0&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="791.6" y="65" textLength="193.9" fill="#9ece6a">&#160;&#160;&#160;&#160;&#160;&#160;5&#160;HISTORY&#160;1&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="24.4" y="83" textLength="328.8" fill="#e0af68">1&#160;waiting&#160;for&#160;review&#160;&#160;&#160;·&#160;&#160;&#160;3&#160;to&#160;inspect</text>
+<text x="816.9" y="83" textLength="168.6" fill="#e0af68">Oldest&#160;queued&#160;23m41s</text>
+<text x="16.0" y="101" textLength="8.4" fill="#6b7394">─</text>
+<text x="24.4" y="101" textLength="185.5" fill="#7dcfff" font-weight="600">&#160;AGENTS&#160;&#160;3&#160;active&#160;/&#160;4&#160;</text>
+<text x="209.9" y="101" textLength="784.0" fill="#6b7394">─────────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="24.4" y="119" textLength="84.3" fill="#6b7394">AGENT&#160;&#160;&#160;&#160;&#160;</text>
+<text x="117.2" y="119" textLength="75.9" fill="#6b7394">PROVIDER&#160;</text>
+<text x="201.5" y="119" textLength="67.4" fill="#6b7394">ROLE&#160;&#160;&#160;&#160;</text>
+<text x="277.3" y="119" textLength="362.5" fill="#6b7394">MODEL&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="648.2" y="119" textLength="143.3" fill="#6b7394">ACTIVITY&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="800.0" y="119" textLength="59.0" fill="#6b7394">EFFORT&#160;</text>
+<text x="867.4" y="119" textLength="42.1" fill="#6b7394">QUEUE</text>
+<text x="918.0" y="119" textLength="59.0" fill="#6b7394">ELAPSED</text>
+<text x="24.4" y="137" textLength="84.3" fill="#bb9af7" font-weight="600">architect&#160;</text>
+<text x="108.7" y="137" textLength="168.6" fill="#c0caf5">&#160;codex&#160;&#160;&#160;&#160;&#160;lead&#160;&#160;&#160;&#160;&#160;</text>
+<text x="277.3" y="137" textLength="362.5" fill="#c0caf5" font-weight="600">gpt-6-astra&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="648.2" y="137" textLength="143.3" fill="#9ece6a">⠦&#160;reviewing&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="800.0" y="137" textLength="59.0" fill="#e0af68">high&#160;&#160;&#160;</text>
+<text x="867.4" y="137" textLength="42.1" fill="#e0af68">1&#160;&#160;&#160;&#160;</text>
+<text x="918.0" y="137" textLength="59.0" fill="#6b7394">-&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="24.4" y="155" textLength="84.3" fill="#9ece6a" font-weight="600">codex&#160;&#160;&#160;&#160;&#160;</text>
+<text x="108.7" y="155" textLength="168.6" fill="#c0caf5">&#160;codex&#160;&#160;&#160;&#160;&#160;builder&#160;&#160;</text>
+<text x="277.3" y="155" textLength="362.5" fill="#c0caf5" font-weight="600">gpt-6-astra&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="648.2" y="155" textLength="143.3" fill="#9ece6a">⠦&#160;working&#160;T-0001&#160;</text>
+<text x="800.0" y="155" textLength="59.0" fill="#e0af68">high&#160;&#160;&#160;</text>
+<text x="867.4" y="155" textLength="42.1" fill="#e0af68">1&#160;&#160;&#160;&#160;</text>
+<text x="918.0" y="155" textLength="59.0" fill="#7dcfff" font-weight="600">6m53s&#160;&#160;</text>
+<text x="24.4" y="173" textLength="84.3" fill="#7aa2f7" font-weight="600">gemini&#160;&#160;&#160;&#160;</text>
+<text x="108.7" y="173" textLength="168.6" fill="#c0caf5">&#160;gemini&#160;&#160;&#160;&#160;builder&#160;&#160;</text>
+<text x="277.3" y="173" textLength="362.5" fill="#c0caf5" font-weight="600">gemini-4-hydrogen&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="648.2" y="173" textLength="143.3" fill="#9ece6a">⠦&#160;working&#160;T-0007&#160;</text>
+<text x="800.0" y="173" textLength="59.0" fill="#e0af68">high&#160;&#160;&#160;</text>
+<text x="867.4" y="173" textLength="42.1" fill="#e0af68">1&#160;&#160;&#160;&#160;</text>
+<text x="918.0" y="173" textLength="59.0" fill="#7dcfff" font-weight="600">1m36s&#160;&#160;</text>
+<text x="24.4" y="191" textLength="84.3" fill="#ff9e64" font-weight="600">sonnet&#160;&#160;&#160;&#160;</text>
+<text x="108.7" y="191" textLength="168.6" fill="#c0caf5">&#160;claude&#160;&#160;&#160;&#160;builder&#160;&#160;</text>
+<text x="277.3" y="191" textLength="362.5" fill="#6b7394">sonnet&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="648.2" y="191" textLength="143.3" fill="#e0af68">○&#160;idle&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="800.0" y="191" textLength="59.0" fill="#6b7394">-&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="867.4" y="191" textLength="42.1" fill="#e0af68">1&#160;&#160;&#160;&#160;</text>
+<text x="918.0" y="191" textLength="59.0" fill="#6b7394">-&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="16.0" y="209" textLength="8.4" fill="#6b7394">─</text>
+<text x="24.4" y="209" textLength="101.2" fill="#7dcfff" font-weight="600">&#160;THROUGHPUT&#160;</text>
+<text x="125.6" y="209" textLength="868.3" fill="#6b7394">────────────────────────────────────────────────────────────────────&#160;approved&#160;per&#160;minute,&#160;last&#160;30&#160;min&#160;─</text>
+<text x="24.4" y="227" textLength="252.9" fill="#9ece6a">························█·····</text>
+<text x="302.6" y="227" textLength="244.5" fill="#6b7394">1&#160;approved&#160;&#160;&#160;0&#160;failed&#160;overall</text>
+<text x="16.0" y="245" textLength="8.4" fill="#6b7394">─</text>
+<text x="24.4" y="245" textLength="177.0" fill="#7dcfff" font-weight="600">&#160;RUNNING&#160;&#160;2&#160;&#160;·&#160;&#160;AUTO&#160;</text>
+<text x="201.5" y="245" textLength="792.4" fill="#6b7394">───────────────────────────────────────────────────────────────────&#160;Enter&#160;inspect&#160;&#160;↑↓&#160;select&#160;─</text>
+<rect x="16.0" y="250" width="969.4" height="18" fill="#7dcfff"/>
+<text x="16.0" y="263" textLength="969.4" fill="#1e2430" font-weight="600">&#160;T-0007&#160;&#160;gemini&#160;&#160;&#160;&#160;low&#160;&#160;&#160;&#160;&#160;Seed&#160;data&#160;for&#160;local&#160;development&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;running&#160;1m36s</text>
+<text x="16.0" y="281" textLength="969.4" fill="#7dcfff" font-weight="600">&#160;T-0001&#160;&#160;codex&#160;&#160;&#160;&#160;&#160;high&#160;&#160;&#160;&#160;Orders&#160;API:&#160;schema&#160;and&#160;endpoints&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;running&#160;6m53s</text>
+<text x="16.0" y="335" textLength="16.9" fill="#7dcfff">╭─</text>
+<text x="32.9" y="335" textLength="210.8" fill="#7dcfff" font-weight="600">&#160;COMMS&#160;·&#160;all&#160;events&#160;&#160;[f]&#160;</text>
+<text x="243.6" y="335" textLength="278.2" fill="#7dcfff">──────────────────────────────╮╭─</text>
+<text x="521.8" y="335" textLength="50.6" fill="#7dcfff" font-weight="600">&#160;TASK&#160;</text>
+<text x="572.4" y="335" textLength="421.5" fill="#7dcfff">─────────────────────────────────────────────────╮</text>
+<text x="16.0" y="353" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="353" textLength="42.1" fill="#6b7394">14:38</text>
+<text x="83.4" y="353" textLength="75.9" fill="#bb9af7" font-weight="600">architect</text>
+<text x="167.7" y="353" textLength="59.0" fill="#9ece6a" font-weight="600">→&#160;codex</text>
+<text x="235.2" y="353" textLength="33.7" fill="#6b7394">task</text>
+<text x="277.3" y="353" textLength="50.6" fill="#6b7394">T-0001</text>
+<text x="327.9" y="353" textLength="168.6" fill="#c0caf5">&#160;created&#160;(high):&#160;Ord</text>
+<text x="496.5" y="353" textLength="16.9" fill="#7dcfff">││</text>
+<text x="521.8" y="353" textLength="202.3" fill="#7aa2f7" font-weight="600">T-0007&#160;&#160;RUNNING&#160;→&#160;gemini</text>
+<text x="985.4" y="353" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="371" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="371" textLength="42.1" fill="#6b7394">14:39</text>
+<text x="83.4" y="371" textLength="75.9" fill="#bb9af7" font-weight="600">architect</text>
+<text x="167.7" y="371" textLength="67.4" fill="#7aa2f7" font-weight="600">→&#160;gemini</text>
+<text x="243.6" y="371" textLength="33.7" fill="#6b7394">task</text>
+<text x="285.8" y="371" textLength="50.6" fill="#6b7394">T-0002</text>
+<text x="336.3" y="371" textLength="160.2" fill="#c0caf5">&#160;created&#160;(low):&#160;Sur</text>
+<text x="496.5" y="371" textLength="16.9" fill="#7dcfff">││</text>
+<text x="521.8" y="371" textLength="261.3" fill="#c0caf5" font-weight="600">Seed&#160;data&#160;for&#160;local&#160;development</text>
+<text x="985.4" y="371" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="389" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="389" textLength="42.1" fill="#6b7394">14:41</text>
+<text x="83.4" y="389" textLength="75.9" fill="#bb9af7" font-weight="600">architect</text>
+<text x="167.7" y="389" textLength="67.4" fill="#ff9e64" font-weight="600">→&#160;sonnet</text>
+<text x="243.6" y="389" textLength="33.7" fill="#6b7394">task</text>
+<text x="285.8" y="389" textLength="50.6" fill="#6b7394">T-0003</text>
+<text x="336.3" y="389" textLength="160.2" fill="#c0caf5">&#160;created&#160;(medium):&#160;</text>
+<text x="496.5" y="389" textLength="16.9" fill="#7dcfff">││</text>
+<text x="521.8" y="389" textLength="362.5" fill="#6b7394">gemini-4-hydrogen&#160;·&#160;low&#160;effort&#160;·&#160;priority&#160;3</text>
+<text x="985.4" y="389" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="407" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="407" textLength="42.1" fill="#6b7394">14:42</text>
+<text x="83.4" y="407" textLength="75.9" fill="#bb9af7" font-weight="600">architect</text>
+<text x="167.7" y="407" textLength="59.0" fill="#9ece6a" font-weight="600">→&#160;codex</text>
+<text x="235.2" y="407" textLength="33.7" fill="#6b7394">task</text>
+<text x="277.3" y="407" textLength="50.6" fill="#6b7394">T-0004</text>
+<text x="327.9" y="407" textLength="168.6" fill="#c0caf5">&#160;created&#160;(high):&#160;Pay</text>
+<text x="496.5" y="407" textLength="16.9" fill="#7dcfff">││</text>
+<text x="521.8" y="407" textLength="177.0" fill="#6b7394">files&#160;scripts/seed.js</text>
+<text x="985.4" y="407" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="425" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="425" textLength="42.1" fill="#6b7394">14:44</text>
+<text x="83.4" y="425" textLength="75.9" fill="#bb9af7" font-weight="600">architect</text>
+<text x="167.7" y="425" textLength="67.4" fill="#7aa2f7" font-weight="600">→&#160;gemini</text>
+<text x="243.6" y="425" textLength="33.7" fill="#6b7394">task</text>
+<text x="285.8" y="425" textLength="50.6" fill="#6b7394">T-0005</text>
+<text x="336.3" y="425" textLength="160.2" fill="#c0caf5">&#160;created&#160;(low):&#160;API</text>
+<text x="496.5" y="425" textLength="16.9" fill="#7dcfff">││</text>
+<text x="521.8" y="425" textLength="109.6" fill="#6b7394">running&#160;1m36s</text>
+<text x="985.4" y="425" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="443" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="443" textLength="42.1" fill="#6b7394">14:45</text>
+<text x="83.4" y="443" textLength="75.9" fill="#bb9af7" font-weight="600">architect</text>
+<text x="167.7" y="443" textLength="67.4" fill="#ff9e64" font-weight="600">→&#160;sonnet</text>
+<text x="243.6" y="443" textLength="33.7" fill="#6b7394">task</text>
+<text x="285.8" y="443" textLength="50.6" fill="#6b7394">T-0006</text>
+<text x="336.3" y="443" textLength="160.2" fill="#c0caf5">&#160;created&#160;(medium):&#160;</text>
+<text x="496.5" y="443" textLength="16.9" fill="#7dcfff">││</text>
+<text x="985.4" y="443" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="461" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="461" textLength="42.1" fill="#6b7394">14:47</text>
+<text x="83.4" y="461" textLength="75.9" fill="#bb9af7" font-weight="600">architect</text>
+<text x="167.7" y="461" textLength="42.1" fill="#e0af68" font-weight="600">→&#160;any</text>
+<text x="218.3" y="461" textLength="33.7" fill="#6b7394">task</text>
+<text x="260.5" y="461" textLength="50.6" fill="#6b7394">T-0007</text>
+<text x="311.1" y="461" textLength="185.5" fill="#c0caf5">&#160;created&#160;(low):&#160;Seed&#160;d</text>
+<text x="496.5" y="461" textLength="16.9" fill="#7dcfff">││</text>
+<text x="521.8" y="461" textLength="42.1" fill="#7dcfff" font-weight="600">task:</text>
+<text x="985.4" y="461" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="479" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="479" textLength="42.1" fill="#6b7394">14:48</text>
+<text x="83.4" y="479" textLength="50.6" fill="#7aa2f7" font-weight="600">gemini</text>
+<text x="142.4" y="479" textLength="42.1" fill="#6b7394">claim</text>
+<text x="193.0" y="479" textLength="50.6" fill="#6b7394">T-0002</text>
+<text x="243.6" y="479" textLength="252.9" fill="#c0caf5">&#160;started&#160;(gemini-4-hydrogen&#160;lo</text>
+<text x="496.5" y="479" textLength="16.9" fill="#7dcfff">││</text>
+<text x="513.4" y="479" textLength="472.1" fill="#c0caf5">&#160;Script&#160;that&#160;fills&#160;a&#160;local&#160;database&#160;with&#160;20&#160;products&#160;&#160;&#160;&#160;</text>
+<text x="985.4" y="479" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="497" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="497" textLength="42.1" fill="#6b7394">14:50</text>
+<text x="83.4" y="497" textLength="50.6" fill="#7aa2f7" font-weight="600">gemini</text>
+<text x="142.4" y="497" textLength="92.7" fill="#bb9af7" font-weight="600">→&#160;architect</text>
+<text x="243.6" y="497" textLength="50.6" fill="#9ece6a">submit</text>
+<text x="302.6" y="497" textLength="50.6" fill="#6b7394">T-0002</text>
+<text x="353.2" y="497" textLength="143.3" fill="#c0caf5">&#160;review:&#160;6&#160;gaps&#160;f</text>
+<text x="496.5" y="497" textLength="16.9" fill="#7dcfff">││</text>
+<text x="513.4" y="497" textLength="472.1" fill="#c0caf5">&#160;and&#160;5&#160;orders.&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="985.4" y="497" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="515" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="515" textLength="42.1" fill="#6b7394">14:51</text>
+<text x="83.4" y="515" textLength="75.9" fill="#bb9af7" font-weight="600">architect</text>
+<text x="167.7" y="515" textLength="67.4" fill="#7aa2f7" font-weight="600">→&#160;gemini</text>
+<text x="243.6" y="515" textLength="59.0" fill="#9ece6a">approve</text>
+<text x="311.1" y="515" textLength="50.6" fill="#6b7394">T-0002</text>
+<text x="361.6" y="515" textLength="134.9" fill="#c0caf5">&#160;good&#160;list&#160;&#160;&#160;&#160;&#160;&#160;</text>
+<text x="496.5" y="515" textLength="16.9" fill="#7dcfff">││</text>
+<text x="985.4" y="515" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="533" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="533" textLength="42.1" fill="#6b7394">14:53</text>
+<text x="83.4" y="533" textLength="50.6" fill="#ff9e64" font-weight="600">sonnet</text>
+<text x="142.4" y="533" textLength="42.1" fill="#6b7394">claim</text>
+<text x="193.0" y="533" textLength="50.6" fill="#6b7394">T-0003</text>
+<text x="243.6" y="533" textLength="252.9" fill="#c0caf5">&#160;started&#160;(sonnet&#160;medium):&#160;Cart</text>
+<text x="496.5" y="533" textLength="16.9" fill="#7dcfff">││</text>
+<text x="985.4" y="533" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="551" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="551" textLength="42.1" fill="#6b7394">14:54</text>
+<text x="83.4" y="551" textLength="50.6" fill="#ff9e64" font-weight="600">sonnet</text>
+<text x="142.4" y="551" textLength="92.7" fill="#bb9af7" font-weight="600">→&#160;architect</text>
+<text x="243.6" y="551" textLength="50.6" fill="#9ece6a">submit</text>
+<text x="302.6" y="551" textLength="50.6" fill="#6b7394">T-0003</text>
+<text x="353.2" y="551" textLength="143.3" fill="#c0caf5">&#160;review:&#160;Cart&#160;dra</text>
+<text x="496.5" y="551" textLength="16.9" fill="#7dcfff">││</text>
+<text x="985.4" y="551" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="569" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="569" textLength="42.1" fill="#6b7394">14:56</text>
+<text x="83.4" y="569" textLength="42.1" fill="#9ece6a" font-weight="600">codex</text>
+<text x="134.0" y="569" textLength="42.1" fill="#6b7394">claim</text>
+<text x="184.6" y="569" textLength="50.6" fill="#6b7394">T-0001</text>
+<text x="235.2" y="569" textLength="261.3" fill="#c0caf5">&#160;started&#160;(gpt-6-astra&#160;high):&#160;Or</text>
+<text x="496.5" y="569" textLength="16.9" fill="#7dcfff">││</text>
+<text x="985.4" y="569" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="587" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="587" textLength="42.1" fill="#6b7394">14:57</text>
+<text x="83.4" y="587" textLength="50.6" fill="#7aa2f7" font-weight="600">gemini</text>
+<text x="142.4" y="587" textLength="42.1" fill="#6b7394">claim</text>
+<text x="193.0" y="587" textLength="50.6" fill="#6b7394">T-0007</text>
+<text x="243.6" y="587" textLength="252.9" fill="#c0caf5">&#160;started&#160;(gemini-4-hydrogen&#160;lo</text>
+<text x="496.5" y="587" textLength="16.9" fill="#7dcfff">││</text>
+<text x="985.4" y="587" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="605" textLength="8.4" fill="#7dcfff">│</text>
+<text x="32.9" y="605" textLength="42.1" fill="#6b7394">14:59</text>
+<text x="83.4" y="605" textLength="75.9" fill="#bb9af7" font-weight="600">architect</text>
+<text x="167.7" y="605" textLength="59.0" fill="#9ece6a" font-weight="600">→&#160;codex</text>
+<text x="235.2" y="605" textLength="25.3" fill="#7dcfff" font-weight="600">msg</text>
+<text x="260.5" y="605" textLength="236.0" fill="#c0caf5">&#160;Keep&#160;the&#160;order&#160;id&#160;format&#160;fr</text>
+<text x="496.5" y="605" textLength="16.9" fill="#7dcfff">││</text>
+<text x="985.4" y="605" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="623" textLength="8.4" fill="#7dcfff">│</text>
+<text x="496.5" y="623" textLength="16.9" fill="#7dcfff">││</text>
+<text x="985.4" y="623" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="641" textLength="8.4" fill="#7dcfff">│</text>
+<text x="496.5" y="641" textLength="16.9" fill="#7dcfff">││</text>
+<text x="985.4" y="641" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="659" textLength="8.4" fill="#7dcfff">│</text>
+<text x="496.5" y="659" textLength="16.9" fill="#7dcfff">││</text>
+<text x="985.4" y="659" textLength="8.4" fill="#7dcfff">│</text>
+<text x="16.0" y="677" textLength="977.9" fill="#7dcfff">╰────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────╯</text>
+<text x="16.0" y="695" textLength="969.4" fill="#6b7394">&#160;1-5&#160;groups&#160;&#160;↑↓&#160;task&#160;&#160;Enter&#160;inspect&#160;&#160;n&#160;new&#160;&#160;e&#160;edit&#160;&#160;a&#160;approve&#160;&#160;R&#160;reject&#160;&#160;b&#160;board&#160;&#160;M&#160;models&#160;&#160;s&#160;stats&#160;&#160;?&#160;keys&#160;&#160;q&#160;quit</text>
+</g></svg>

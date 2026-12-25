@@ -1,0 +1,1237 @@
+#!/usr/bin/env python3
+"""
+orch - file-based task and message bus for Nova Agents.
+
+The architect creates tasks, workers claim and submit them,
+everyone can message everyone. State lives in $ORCH_HOME/state as plain JSON so
+any agent (or you) can read it with cat/jq.
+
+Stdlib only. Works on macOS system python3.
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+ORCH_HOME = Path(os.environ.get("ORCH_HOME") or Path(__file__).resolve().parent.parent)
+STATE = ORCH_HOME / "state"
+TASKS = STATE / "tasks"
+AGENTS = STATE / "agents"
+LOGS = STATE / "logs"
+INBOX = STATE / "inbox"
+EVENTS = STATE / "events.jsonl"
+LOCK = STATE / ".lock"
+COUNTER = STATE / ".counter"
+TRASH = STATE / "trash"
+SETTINGS = ORCH_HOME / "settings.json"
+
+def die(msg, code=1):
+    print("orch: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+
+def normalize_agent(value):
+    if value is None:
+        return None
+    value = value.lower()
+    if not re.fullmatch(r"[a-z0-9_-]+", value):
+        die("invalid agent: %s" % value)
+    return "architect" if value == "claude" else value
+
+
+def normalize_record(value):
+    """Normalize identities, including notes and old run records."""
+    if isinstance(value, list):
+        return [normalize_record(v) for v in value]
+    if isinstance(value, dict):
+        return {k: normalize_agent(v) if k in ("from", "to", "agent", "name")
+                and isinstance(v, str) else normalize_record(v) for k, v in value.items()}
+    return value
+
+
+WORKERS = list(dict.fromkeys(normalize_agent(a) for a in
+                            (os.environ.get("ORCH_WORKERS") or "codex gemini sonnet").split()))
+KNOWN_AGENTS = list(dict.fromkeys(["architect"] + WORKERS))
+LANES = ("codex", "gemini", "sonnet")
+PROVIDERS = ("claude", "codex", "gemini")
+RUN_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+EFFORTS = ("low", "medium", "high")
+OPEN = ("queued", "running", "review", "blocked")
+FINISHED = ("done", "failed", "cancelled")
+STATUSES = OPEN + FINISHED
+
+
+def now():
+    return time.time()
+
+
+def ensure():
+    for d in (STATE, TASKS, AGENTS, LOGS, INBOX, TRASH):
+        d.mkdir(parents=True, exist_ok=True)
+    EVENTS.touch(exist_ok=True)
+    LOCK.touch(exist_ok=True)
+
+
+@contextmanager
+def locked():
+    ensure()
+    with open(LOCK, "r+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def read_json(p, default=None):
+    try:
+        with open(p) as fh:
+            return json.load(fh)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def write_json(p, data):
+    tmp = Path(str(p) + ".tmp")
+    with open(tmp, "w") as fh:
+        json.dump(data, fh, indent=2, ensure_ascii=False)
+    os.replace(tmp, p)
+
+
+def event(etype, frm, to=None, text="", task=None):
+    rec = normalize_record({"ts": now(), "type": etype, "from": frm, "to": to, "text": text, "task": task})
+    with open(EVENTS, "a") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def next_id():
+    n = int((COUNTER.read_text().strip() or "0")) if COUNTER.exists() else 0
+    for folder in (TASKS, TRASH):
+        for p in folder.glob("T-*.json"):
+            if re.fullmatch(r"T-[0-9]+", p.stem):
+                n = max(n, int(p.stem[2:]))
+    n += 1
+    COUNTER.write_text(str(n))
+    return "T-%04d" % n
+
+
+def task_id(tid):
+    tid = tid.upper()
+    if not re.fullmatch(r"T-[0-9]+", tid):
+        die("invalid task id: %s (expected T-<digits>)" % tid)
+    return tid
+
+
+def task_path(tid):
+    return TASKS / (task_id(tid) + ".json")
+
+
+def load_task(tid):
+    t = read_json(task_path(tid))
+    if not t:
+        die("no such task: %s" % tid)
+    return normalize_record(t)
+
+
+def all_tasks(folder=TASKS):
+    out = []
+    for p in sorted(folder.glob("T-*.json")):
+        t = read_json(p)
+        if t:
+            out.append(normalize_record(t))
+    return out
+
+
+def save_task(t):
+    t["updated"] = now()
+    write_json(task_path(t["id"]), normalize_record(t))
+
+
+
+
+def me():
+    return normalize_agent(os.environ.get("ORCH_AGENT", "user"))
+
+
+def deps_done(t, index):
+    for d in t.get("deps", []):
+        dt = index.get(d.upper())
+        if not dt or dt["status"] != "done":
+            return False
+    return True
+
+
+def fmt_age(ts):
+    if not ts:
+        return "-"
+    s = int(now() - ts)
+    if s < 60:
+        return "%ds" % s
+    if s < 3600:
+        return "%dm" % (s // 60)
+    return "%dh%02dm" % (s // 3600, (s % 3600) // 60)
+
+
+def split_list(v):
+    if not v:
+        return []
+    return [x.strip() for x in v.split(",") if x.strip()]
+
+
+def read_body(args):
+    if getattr(args, "body_file", None):
+        return Path(args.body_file).read_text()
+    if getattr(args, "body", None) == "-":
+        return sys.stdin.read()
+    return getattr(args, "body", None) or ""
+
+
+def valid_model(value):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}", value):
+        die("invalid model: use 1-80 letters, digits, '.', '_', ':', '/', or '-', starting with a letter or digit")
+    return value
+
+
+def valid_run_effort(value):
+    if value not in RUN_EFFORTS:
+        die("invalid run effort: " + str(value))
+    return value
+
+
+_DEFAULTS = None
+
+
+def config_defaults():
+    global _DEFAULTS
+    if _DEFAULTS is not None:
+        return _DEFAULTS
+    keys = ["ORCH_ARCHITECT"]
+    for lane in LANES:
+        keys.extend(lane.upper() + "_MODEL_" + e.upper() for e in EFFORTS)
+        keys.append(lane.upper() + "_EFFORT_MAP")
+    values = {}
+    if any(k not in os.environ for k in keys) and (ORCH_HOME / "config.sh").exists():
+        script = ('source "$1" >/dev/null || exit; shift; '
+                  'for key; do printf "%s=%s\\0" "$key" "${!key}"; done')
+        try:
+            result = subprocess.run(["bash", "-c", script, "orch-config",
+                                     str(ORCH_HOME / "config.sh")] + keys,
+                                    capture_output=True, text=True, timeout=5)
+            if result.returncode == 0:
+                values = dict(part.split("=", 1) for part in result.stdout.split("\0")
+                              if "=" in part)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    values.update({k: os.environ[k] for k in keys if k in os.environ})
+    _DEFAULTS = values
+    return values
+
+
+def settings():
+    return read_json(SETTINGS, {}) or {}
+
+
+def architect_settings(data=None):
+    data = settings() if data is None else data
+    choice = data.get("architect") or {}
+    provider = choice.get("provider") or config_defaults().get("ORCH_ARCHITECT") or "claude"
+    if provider not in PROVIDERS:
+        provider = "claude"
+    return {"provider": provider, "model": choice.get("model"), "effort": choice.get("effort")}
+
+
+def lane_override(lane, effort, data=None):
+    data = settings() if data is None else data
+    return ((data.get("lanes") or {}).get(lane) or {}).get(effort) or {}
+
+
+def model_settings(data=None):
+    data = settings() if data is None else data
+    defaults = config_defaults()
+    result = {}
+    for lane in LANES:
+        result[lane] = {}
+        for effort in EFFORTS:
+            cell = lane_override(lane, effort, data)
+            result[lane][effort] = {
+                "model": cell.get("model") or defaults.get(
+                    lane.upper() + "_MODEL_" + effort.upper()) or "default",
+                "effort": cell.get("effort") or pick_model(
+                    defaults.get(lane.upper() + "_EFFORT_MAP"), effort) or effort,
+                "source": "settings" if cell.get("model") or cell.get("effort") else "config",
+            }
+    return result
+
+
+def cmd_architect(a):
+    if a.reset and (a.provider or a.model is not None or a.effort is not None):
+        die("--reset cannot be combined with provider, model, or effort")
+    if not a.provider and not a.reset and (a.model is not None or a.effort is not None):
+        die("choose a provider when setting architect model or effort")
+    with locked():
+        data = settings()
+        if a.reset:
+            data.pop("architect", None)
+        elif a.provider:
+            old = architect_settings(data)
+            choice = dict(data.get("architect") or {}) if old["provider"] == a.provider else {}
+            choice["provider"] = a.provider
+            if a.model is not None:
+                choice["model"] = a.model or None
+            if a.effort is not None:
+                choice["effort"] = a.effort
+            data["architect"] = choice
+        if a.reset or a.provider:
+            write_json(SETTINGS, data)
+        choice = architect_settings(data)
+    if a.json:
+        print(json.dumps(choice))
+    else:
+        print("%s  model: %s  effort: %s" % (choice["provider"], choice["model"] or "default",
+                                              choice["effort"] or "default"))
+        if a.provider or a.reset:
+            print("applies on next nova-agents restart")
+
+
+def cmd_model(a):
+    if (a.lane is None) != (a.task_effort is None):
+        die("provide both LANE and EFFORT")
+    if a.lane is None and (a.reset or a.effort is not None):
+        die("choose a lane and task effort to change")
+    if a.reset and (a.model is not None or a.effort is not None):
+        die("--reset cannot be combined with model or effort")
+    if a.model is not None and not a.model:
+        die("use --reset to clear a model cell")
+    with locked():
+        data = settings()
+        if a.lane is not None:
+            if a.reset:
+                lane = (data.get("lanes") or {}).get(a.lane) or {}
+                lane.pop(a.task_effort, None)
+            elif a.model is not None or a.effort is not None:
+                cell = data.setdefault("lanes", {}).setdefault(a.lane, {}).setdefault(a.task_effort, {})
+                if a.model is not None:
+                    cell["model"] = a.model
+                if a.effort is not None:
+                    cell["effort"] = a.effort
+            if a.reset or a.model is not None or a.effort is not None:
+                write_json(SETTINGS, data)
+        result = model_settings(data)
+    if a.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print("%-10s %-8s %-32s %-8s %s" % ("LANE", "TASK", "MODEL", "EFFORT", "SOURCE"))
+        for lane, cells in result.items():
+            for effort, cell in cells.items():
+                if a.lane and (lane, effort) != (a.lane, a.task_effort):
+                    continue
+                print("%-10s %-8s %-32s %-8s %s" % (
+                    lane, effort, cell["model"], cell["effort"], cell["source"]))
+
+
+def require_running(t):
+    if t["status"] != "running":
+        die("%s is %s, not running; left unchanged" % (t["id"], t["status"]), 5)
+
+
+def preserve_runs(t):
+    if not t.get("runs"):
+        t["runs"] = []
+        if t.get("started") is not None:
+            t["runs"].append({"agent": t["to"], "model": t.get("model"),
+                              "effort": t.get("run_effort") or t.get("effort") or "medium",
+                              "started": t["started"], "finished": t.get("finished"),
+                              "outcome": None if t["status"] == "running" else t["status"]})
+
+
+def finish_run(t, outcome):
+    preserve_runs(t)
+    if t["status"] == "running":
+        for run in reversed(t["runs"]):
+            if run.get("finished") is None:
+                run["finished"] = now()
+                run["outcome"] = outcome
+                break
+
+
+def task_logs(tid, folder=LOGS):
+    return sorted(folder.glob(task_id(tid) + ".*"))
+
+
+def move_task(t, source, destination, log_source, log_destination):
+    path = destination / (t["id"] + ".json")
+    logs = task_logs(t["id"], log_source)
+    if path.exists() or any((log_destination / p.name).exists() for p in logs):
+        die("destination already contains task or logs: " + t["id"])
+    log_destination.mkdir(parents=True, exist_ok=True)
+    write_json(path, normalize_record(t))
+    for p in logs:
+        shutil.move(str(p), str(log_destination / p.name))
+    (source / path.name).unlink()
+
+
+def cmd_rm(a):
+    with locked():
+        t = load_task(a.id)
+        if t["status"] == "running":
+            die("task is running; cancel first before removing")
+        dependents = [d for d in all_tasks() if d["status"] not in FINISHED
+                      and t["id"] in d.get("deps", [])]
+        if dependents and not a.force:
+            die("unfinished tasks depend on %s: %s; use --force to remove those dependencies" % (
+                t["id"], ", ".join(d["id"] for d in dependents)))
+        move_task(t, TASKS, TRASH, LOGS, TRASH / "logs")
+        for d in dependents:
+            d["deps"] = [dep for dep in d["deps"] if dep != t["id"]]
+            save_task(d)
+            event("edit", me(), d["to"], "removed dependency: " + t["id"], d["id"])
+        event("rm", me(), t["to"], "moved to trash", t["id"])
+    print("%s moved to trash" % t["id"])
+
+
+def cmd_restore(a):
+    with locked():
+        t = read_json(TRASH / (task_id(a.id) + ".json"))
+        if not t:
+            die("no such task in trash: " + a.id)
+        if task_id(t["id"]) != task_id(a.id):
+            die("task id does not match trash filename")
+        move_task(t, TRASH, TASKS, TRASH / "logs", LOGS)
+        event("restore", me(), t["to"], "restored", t["id"])
+    print("%s restored" % t["id"])
+
+
+def cmd_trash(a):
+    with locked():
+        tasks = all_tasks(TRASH)
+    if a.json:
+        print(json.dumps(tasks, indent=2, ensure_ascii=False))
+    elif tasks:
+        for t in tasks:
+            print("%-7s %-10s %s" % (t["id"], t["status"], t["title"]))
+    else:
+        print("(trash is empty)")
+
+
+def read_records(path):
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    records = []
+    for line in lines:
+        try:
+            records.append(normalize_record(json.loads(line)))
+        except json.JSONDecodeError:
+            continue
+    return records
+
+
+def stats_data(tasks, events, timestamp):
+    keys = ("done", "failed", "review", "queued", "rework")
+    lanes, durations = {}, {}
+
+    def lane(name):
+        name = normalize_agent(name)
+        if name not in lanes:
+            lanes[name] = dict.fromkeys(keys, 0)
+            lanes[name].update(avg_seconds=None, busy_seconds=0)
+            durations[name] = []
+        return lanes[name]
+
+    for name in LANES:
+        lane(name)
+    per_hour = [0] * 24
+    first_hour = int(timestamp // 3600) - 23
+    for t in tasks:
+        row = lane(t["to"])
+        status = t["status"]
+        if status in keys and status != "rework":
+            row[status] += 1
+        if status == "done" and t.get("finished") is not None:
+            bucket = int(t["finished"] // 3600) - first_hour
+            if 0 <= bucket < 24:
+                per_hour[bucket] += 1
+        preserve_runs(t)
+        for run in t["runs"]:
+            if run.get("started") is None:
+                continue
+            name = normalize_agent(run.get("agent") or t["to"])
+            end = run.get("finished")
+            if end is None and t["status"] != "running":
+                continue
+            seconds = max(0, (timestamp if end is None else end) - run["started"])
+            lane(name)["busy_seconds"] += seconds
+            if end is not None:
+                durations[name].append(seconds)
+    for e in events:
+        if e.get("type") == "reject":
+            lane(e.get("to") or "architect")["rework"] += 1
+    total = dict.fromkeys(keys, 0)
+    total.update(avg_seconds=None, busy_seconds=0)
+    all_durations = []
+    for name, row in lanes.items():
+        samples = durations[name]
+        row["avg_seconds"] = sum(samples) / len(samples) if samples else None
+        for key in keys + ("busy_seconds",):
+            total[key] += row[key]
+        all_durations.extend(samples)
+    if all_durations:
+        total["avg_seconds"] = sum(all_durations) / len(all_durations)
+    return {"lanes": lanes, "total": total, "per_hour": per_hour}
+
+
+def cmd_stats(a):
+    with locked():
+        result = stats_data(all_tasks(), read_records(EVENTS), now())
+    if a.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print("%-10s %6s %6s %6s %6s %6s %10s %10s" % (
+            "LANE", "DONE", "FAILED", "REVIEW", "QUEUED", "REWORK", "AVG (s)", "BUSY (s)"))
+        for name, row in list(result["lanes"].items()) + [("total", result["total"])]:
+            print("%-10s %6d %6d %6d %6d %6d %10s %10.1f" % (
+                name, row["done"], row["failed"], row["review"], row["queued"], row["rework"],
+                "-" if row["avg_seconds"] is None else "%.1f" % row["avg_seconds"], row["busy_seconds"]))
+        print("Done per hour (oldest first): " + " ".join(map(str, result["per_hour"])))
+
+
+# ---------------------------------------------------------------- commands
+
+def read_agent(agent):
+    agent = normalize_agent(agent)
+    records = [read_json(AGENTS / (agent + ".json"), {}) or {}]
+    if agent == "architect":
+        records.append(read_json(AGENTS / "claude.json", {}) or {})
+    merged = {}
+    # Newer heartbeats win, but fields present only in the old record survive.
+    for record in sorted(records, key=lambda d: d.get("heartbeat") or 0):
+        merged.update(record)
+    return normalize_record(merged)
+
+
+def init_agents():
+    for ag in KNOWN_AGENTS:
+        d = read_agent(ag)
+        if not d:
+            d = {"name": ag, "status": "offline", "task": None, "note": "",
+                 "heartbeat": 0, "pid": None}
+        if ag == "architect":
+            choice = architect_settings()
+            for key in ("provider", "model", "effort"):
+                d.setdefault(key, choice[key])
+        write_json(AGENTS / (ag + ".json"), d)
+
+
+def cmd_init(a):
+    with locked():
+        init_agents()
+    print(str(STATE))
+
+
+def validate_deps(tid, deps):
+    index = {t["id"]: t for t in all_tasks()}
+    for dep in deps:
+        if dep == tid:
+            die("a task cannot depend on itself")
+        if dep not in index:
+            die("no such dependency: " + dep)
+    index[tid] = {"deps": deps}
+    visiting, visited = set(), set()
+
+    def visit(current):
+        if current in visiting:
+            die("circular dependencies are not allowed")
+        if current in visited:
+            return
+        visiting.add(current)
+        for dep in index.get(current, {}).get("deps", []):
+            visit(task_id(dep))
+        visiting.remove(current)
+        visited.add(current)
+
+    visit(tid)
+
+
+def task_fields(a):
+    fields = {}
+    for key in ("title", "to", "priority", "effort", "cwd", "accept"):
+        value = getattr(a, key, None)
+        if value is not None:
+            fields[key] = normalize_agent(value) if key == "to" else value
+    for key in ("deps", "files"):
+        value = getattr(a, key, None)
+        if value is not None:
+            fields[key] = split_list(value)
+    if "deps" in fields:
+        fields["deps"] = list(dict.fromkeys(task_id(d) for d in fields["deps"]))
+    if a.body is not None or a.body_file is not None:
+        fields["body"] = read_body(a)
+    if a.model is not None:
+        fields["model_override"] = valid_model(a.model) if a.model else None
+    return fields
+
+
+def cmd_add(a):
+    fields = task_fields(a)
+    frm = normalize_agent(a.frm or me())
+    with locked():
+        # Validate before allocating an id or changing the board.
+        validate_deps(None, fields.get("deps", []))
+        tid = next_id()
+        t = {
+            "id": tid, "title": a.title, "body": "", "to": fields["to"],
+            "from": frm, "status": "queued", "priority": a.priority,
+            "effort": a.effort, "model": None, "model_override": None,
+            "deps": [], "files": [], "cwd": "", "accept": "",
+            "created": now(), "updated": now(), "started": None,
+            "finished": None, "attempts": 0, "result": "", "notes": [], "runs": [],
+        }
+        t.update(fields)
+        save_task(t)
+        event("task", frm, t["to"], "created (%s): %s" % (a.effort, a.title), tid)
+    print(tid)
+
+
+def cmd_edit(a):
+    fields = task_fields(a)
+    with locked():
+        t = load_task(a.id)
+        if t["status"] == "running":
+            die("task is running; cancel first before editing")
+        if "deps" in fields:
+            validate_deps(t["id"], fields["deps"])
+        t.update(fields)
+        save_task(t)
+        event("edit", me(), t["to"], "edited: " + t["title"], t["id"])
+    print("%s updated" % t["id"])
+
+
+def cmd_list(a):
+    ensure()
+    rows = all_tasks()
+    if a.status:
+        wanted = split_list(a.status)
+        rows = [t for t in rows if t["status"] in wanted]
+    elif not a.all:
+        rows = [t for t in rows if t["status"] in OPEN or now() - (t.get("finished") or 0) < 3600]
+    if a.to:
+        rows = [t for t in rows if t["to"] == normalize_agent(a.to)]
+    if a.json:
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+        return
+    if not rows:
+        print("(no tasks)")
+        return
+    print("%-7s %-9s %-7s %-6s %-4s %-6s %s" % ("ID", "STATUS", "AGENT", "EFFORT", "PRI", "AGE", "TITLE"))
+    for t in rows:
+        dep = ""
+        if t.get("deps"):
+            dep = "  [deps: %s]" % ",".join(t["deps"])
+        print("%-7s %-9s %-7s %-6s %-4s %-6s %s%s" % (
+            t["id"], t["status"], t["to"], t.get("effort") or "medium", t.get("priority", 2), fmt_age(t["created"]), t["title"][:70], dep))
+
+
+def cmd_show(a):
+    t = load_task(a.id)
+    if a.json:
+        print(json.dumps(t, indent=2, ensure_ascii=False))
+        return
+    print("%s  [%s]  -> %s   (from %s, pri %s)" % (t["id"], t["status"], t["to"], t["from"], t.get("priority")))
+    print("Title : " + t["title"])
+    print("Effort: %s%s" % (t.get("effort") or "medium", ("  (model %s)" % t["model"]) if t.get("model") else ""))
+    if t.get("cwd"):
+        print("Cwd   : " + t["cwd"])
+    if t.get("deps"):
+        print("Deps  : " + ", ".join(t["deps"]))
+    if t.get("files"):
+        print("Files : " + ", ".join(t["files"]))
+    if t.get("accept"):
+        print("Accept: " + t["accept"])
+    print("\n" + (t.get("body") or "(no body)"))
+    for n in t.get("notes", []):
+        print("\n-- note from %s (%s ago): %s" % (n["from"], fmt_age(n["ts"]), n["text"]))
+    if t.get("result"):
+        print("\n== RESULT ==\n" + t["result"])
+    log = LOGS / ("%s.log" % t["id"])
+    if log.exists():
+        print("\nlog: %s" % log)
+
+
+def pick_model(model_map, effort):
+    """'low=a,medium=b,high=c' + 'high' -> 'c'."""
+    for pair in (model_map or "").split(","):
+        k, _, v = pair.partition("=")
+        if k.strip() == effort and v.strip():
+            return v.strip()
+    return None
+
+
+def cmd_claim(a):
+    agent = normalize_agent(a.agent)
+    with locked():
+        tasks = all_tasks()
+        index = {t["id"]: t for t in tasks}
+        busy = [t for t in tasks if t["to"] == agent and t["status"] == "running"]
+        if busy and not a.force:
+            t = busy[0]
+        else:
+            cands = [t for t in tasks if t["to"] in (agent, "any") and t["status"] == "queued" and deps_done(t, index)]
+            if not cands:
+                sys.exit(3)
+            cands.sort(key=lambda t: (t.get("priority", 2), t["created"]))
+            t = cands[0]
+            effort = t.get("effort") or "medium"
+            cell = lane_override(agent, effort)
+            model = (t.get("model_override") or cell.get("model")
+                     or pick_model(a.model_map, effort) or a.model)
+            run_effort = (cell.get("effort") or pick_model(
+                config_defaults().get(agent.upper() + "_EFFORT_MAP"), effort) or effort)
+            if model:
+                valid_model(model)
+            valid_run_effort(run_effort)
+            preserve_runs(t)
+            t["status"] = "running"
+            t["to"] = agent
+            t["started"] = now()
+            t["finished"] = None
+            t["model"] = model
+            t["run_effort"] = run_effort
+            t["runs"].append({"agent": agent, "model": model, "effort": run_effort,
+                              "started": t["started"], "finished": None, "outcome": None})
+            t["attempts"] = t.get("attempts", 0) + 1
+            save_task(t)
+            event("claim", agent, None, "started (%s%s): %s" % (("%s " % t["model"]) if t.get("model") else "", t.get("effort") or "medium", t["title"]), t["id"])
+    if a.json:
+        print(json.dumps(t, ensure_ascii=False))
+    else:
+        print(t["id"])
+
+
+def _finish(tid, status, result, who, etype):
+    with locked():
+        t = load_task(tid)
+        if etype in ("submit", "fail", "block"):
+            require_running(t)
+        finish_run(t, status)
+        t["status"] = status
+        if result:
+            t["result"] = result
+        if status in FINISHED or status == "review":
+            t["finished"] = now()
+        save_task(t)
+        lines = [l.strip() for l in (result or "").splitlines() if l.strip()]
+        pick = [l for l in lines if l.lower().startswith("summary:")]
+        pick = pick or [l for l in lines if not l.startswith("#") and not l.lower().startswith("status:")]
+        short = pick[0].split(":", 1)[1].strip() if pick and pick[0].lower().startswith("summary:") else (pick[0] if pick else "")
+        event(etype, who, t["from"], "%s%s" % (status, (": " + short[:160]) if short else ""), t["id"])
+    return t
+
+
+def cmd_submit(a):
+    res = Path(a.result_file).read_text() if a.result_file else (a.result or "")
+    _finish(a.id, "review", res, a.frm or me(), "submit")
+    print("%s -> review" % a.id.upper())
+
+
+def cmd_done(a):
+    _finish(a.id, "done", a.result or "", a.frm or me(), "done")
+    print("%s -> done" % a.id.upper())
+
+
+def cmd_fail(a):
+    res = Path(a.result_file).read_text() if a.result_file else (a.result or "")
+    _finish(a.id, "failed", res, a.frm or me(), "fail")
+    print("%s -> failed" % a.id.upper())
+
+
+def cmd_block(a):
+    with locked():
+        t = load_task(a.id)
+        require_running(t)
+        finish_run(t, "blocked")
+        t["status"] = "blocked"
+        t["finished"] = now()
+        t.setdefault("notes", []).append({"from": a.frm or me(), "ts": now(), "text": "BLOCKED: " + a.reason})
+        save_task(t)
+        event("block", a.frm or me(), t["from"], a.reason, t["id"])
+    print("%s -> blocked" % a.id.upper())
+
+
+def cmd_approve(a):
+    with locked():
+        t = load_task(a.id)
+        finish_run(t, "done")
+        t["status"] = "done"
+        t["finished"] = now()
+        if a.note:
+            t.setdefault("notes", []).append({"from": a.frm or me(), "ts": now(), "text": "APPROVED: " + a.note})
+        save_task(t)
+        event("approve", a.frm or me(), t["to"], a.note or "approved", t["id"])
+    print("%s -> done" % a.id.upper())
+
+
+def cmd_reject(a):
+    with locked():
+        t = load_task(a.id)
+        finish_run(t, "requeued")
+        t["status"] = "queued"
+        t["started"] = None
+        t["finished"] = None
+        if a.model is not None:
+            t["model_override"] = valid_model(a.model) if a.model else None
+        if a.to:
+            t["to"] = normalize_agent(a.to)
+        if a.effort:
+            t["effort"] = a.effort
+        t.setdefault("notes", []).append({"from": a.frm or me(), "ts": now(), "text": "CHANGES REQUESTED: " + a.note})
+        save_task(t)
+        event("reject", a.frm or me(), t["to"], a.note, t["id"])
+    print("%s -> queued (rework)" % a.id.upper())
+
+
+def cmd_requeue(a):
+    with locked():
+        t = load_task(a.id)
+        finish_run(t, "requeued")
+        t["status"] = "queued"
+        t["started"] = None
+        t["finished"] = None
+        if a.model is not None:
+            t["model_override"] = valid_model(a.model) if a.model else None
+        if a.to:
+            t["to"] = normalize_agent(a.to)
+        if a.effort:
+            t["effort"] = a.effort
+        save_task(t)
+        event("requeue", a.frm or me(), t["to"], "requeued", t["id"])
+    print("%s -> queued" % a.id.upper())
+
+
+def cmd_cancel(a):
+    _finish(a.id, "cancelled", a.reason or "", a.frm or me(), "cancel")
+    print("%s -> cancelled" % a.id.upper())
+
+
+def cmd_note(a):
+    with locked():
+        t = load_task(a.id)
+        t.setdefault("notes", []).append({"from": a.frm or me(), "ts": now(), "text": a.text})
+        save_task(t)
+        event("note", a.frm or me(), t["to"], a.text, t["id"])
+    print("noted")
+
+
+def cmd_msg(a):
+    frm = normalize_agent(a.frm or me())
+    to = normalize_agent(a.to)
+    text = " ".join(a.text) if a.text else sys.stdin.read()
+    with locked():
+        rec = event("msg", frm, to, text.strip(), task_id(a.task) if a.task else None)
+        targets = KNOWN_AGENTS if to == "all" else [to]
+        for tg in targets:
+            if tg == frm:
+                continue
+            with open(INBOX / ("%s.jsonl" % tg), "a") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    print("sent")
+
+
+def cmd_inbox(a):
+    agent = normalize_agent(a.agent)
+    paths = [INBOX / (agent + ".jsonl")]
+    if agent == "architect":
+        paths.append(INBOX / "claude.jsonl")
+    with locked():
+        messages = []
+        for p in paths:
+            messages.extend(read_records(p))
+        messages.sort(key=lambda m: m.get("ts", 0))
+        if not a.peek:
+            for p in paths:
+                if p.exists():
+                    p.write_text("")
+    for m in messages:
+        tag = (" [%s]" % m["task"]) if m.get("task") else ""
+        print("%s -> %s%s: %s" % (m["from"], m["to"], tag, m["text"]))
+
+
+def cmd_log(a):
+    ensure()
+    lines = EVENTS.read_text().splitlines()[-a.n:]
+    for l in lines:
+        try:
+            e = normalize_record(json.loads(l))
+        except json.JSONDecodeError:
+            continue
+        ts = time.strftime("%H:%M:%S", time.localtime(e["ts"]))
+        tag = (" %s" % e["task"]) if e.get("task") else ""
+        to = (" -> %s" % e["to"]) if e.get("to") else ""
+        print("%s %-8s %s%s%s: %s" % (ts, e["type"], e["from"], to, tag, e["text"]))
+
+
+def cmd_heartbeat(a):
+    agent = normalize_agent(a.agent)
+    with locked():
+        d = read_agent(agent)
+        if a.provider and a.provider != d.get("provider"):
+            d.update(model=None, effort=None)
+        d.update({
+            "name": agent, "status": a.status,
+            "task": task_id(a.task) if a.task else (
+                None if a.status in ("idle", "offline") else d.get("task")),
+            "note": a.note or "", "heartbeat": now(), "pid": a.pid or d.get("pid"),
+            "model": a.model if a.model is not None else d.get("model"),
+            "effort": a.effort if a.effort is not None else d.get("effort"),
+        })
+        if agent == "architect":
+            d["provider"] = a.provider or d.get("provider") or architect_settings()["provider"]
+            d["session"] = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        elif a.provider:
+            d["provider"] = a.provider
+        write_json(AGENTS / (agent + ".json"), normalize_record(d))
+        if a.note and a.announce:
+            event("status", agent, None, a.note, d.get("task"))
+
+
+# ---------------------------------------------------------------- pretty status
+
+AGENT_COLOR = {"architect": "35", "codex": "32", "gemini": "34", "sonnet": "38;5;208", "user": "33"}
+STATE_STYLE = {  # symbol, colour
+    "working": ("▶", "32"), "planning": ("▶", "32"), "reviewing": ("▶", "32"),
+    "idle": ("●", "33"), "stale": ("◌", "31"), "offline": ("○", "2"),
+}
+
+
+def _paint(on):
+    def c(code, text):
+        return "\033[%sm%s\033[0m" % (code, text) if on and code else text
+    return c
+
+
+def _ago(ts):
+    return "never" if not ts else fmt_age(ts) + " ago"
+
+
+def cmd_status(a):
+    ensure()
+    tasks = all_tasks()
+    index = {t["id"]: t for t in tasks}
+    color = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and not a.plain
+    c = _paint(color)
+    width = max(60, min(shutil.get_terminal_size((100, 24)).columns, 140))
+
+    rule = c("2", "─" * (width - 2))
+    title = c("1;36", "◆ NOVA AGENTS") + c("2", "  team status")
+    clock = time.strftime("%H:%M")
+    print(" " + title + " " * max(1, width - 37 - len(clock)) + c("2", clock))
+    print(" " + rule)
+
+    # agents
+    rows = []
+    for ag in KNOWN_AGENTS:
+        d = read_agent(ag)
+        st = d.get("status", "offline")
+        hb = d.get("heartbeat") or 0
+        if ag != "architect" and st not in ("offline",) and hb and now() - hb > 90:
+            st = "stale"
+        t = index.get(d.get("task") or "")
+        if t and st not in ("offline", "idle"):
+            what = "%s %s" % (t["id"], t["title"])
+            extra = fmt_age(t.get("started")) if t.get("started") else ""
+        else:
+            what, extra = (d.get("note") or "-"), ""
+        model = (t or {}).get("model") or d.get("model") or ""
+        if ag == "architect":
+            provider = d.get("provider") or architect_settings()["provider"]
+            model = provider + (" / " + model if model else "")
+        rows.append((ag, st, what, extra, model, hb))
+
+    mw = max([len(r[4]) for r in rows] + [5])
+    fixed = 2 + 10 + 12 + 2 + mw + 2 + 9
+    tw = max(16, width - fixed)
+    print("  " + c("2", "%-10s%-12s%-*s  %-*s  %s" % ("AGENT", "STATE", tw, "DOING", mw, "MODEL", "SEEN")))
+    for ag, st, what, extra, model, hb in rows:
+        sym, sc = STATE_STYLE.get(st, ("·", "2"))
+        room = tw - (len(extra) + 2 if extra else 0)
+        what = what if len(what) <= room else what[:room - 1] + "…"
+        doing = what + (" " * (room - len(what))) + (("  " + c("2", extra)) if extra else "")
+        dim = "2" if st == "offline" else ""
+        print("  %s%s%s  %s  %s" % (
+            c("1;" + AGENT_COLOR.get(ag, "37"), "%-10s" % ag),
+            c(sc, "%s %-10s" % (sym, st)),
+            c(dim, doing) if dim else doing,
+            c(AGENT_COLOR.get(ag, "37") if model else "2", "%-*s" % (mw, model or "-")),
+            c("31" if st == "stale" else "2", _ago(hb))))
+
+    # tasks
+    counts = {}
+    for t in tasks:
+        counts[t["status"]] = counts.get(t["status"], 0) + 1
+    print(" " + rule)
+    parts = [("running", "▶", "32"), ("queued", "◷", "36"), ("review", "◎", "33"),
+             ("blocked", "!", "31"), ("done", "✔", "32"), ("failed", "✖", "31")]
+    line = "   ".join(c(col, "%s %s %d" % (sym, name, counts.get(name, 0)))
+                      if counts.get(name) else c("2", "%s %s 0" % (sym, name))
+                      for name, sym, col in parts)
+    print("  " + c("1", "TASKS") + "  " + line)
+    total = len([t for t in tasks if t["status"] != "cancelled"])
+    if total:
+        done = counts.get("done", 0)
+        bw = max(10, min(40, width - 30))
+        fill = int(round(bw * done / total))
+        print("  " + " " * 7 + c("32", "█" * fill) + c("2", "░" * (bw - fill)) + "  %d/%d done" % (done, total))
+    if a.tips:
+        print()
+        print(c("2", "  orch ls · orch log · orch show T-0001 · orch msg --to claude \"...\" · nova-agents kill"))
+
+
+def cmd_wait(a):
+    """Block until given tasks (or all open tasks) leave queued/running."""
+    ids = [task_id(x) for x in a.ids]
+    deadline = now() + a.timeout if a.timeout else None
+    while True:
+        tasks = {t["id"]: t for t in all_tasks()}
+        pend = []
+        targets = ids or [t for t in tasks if tasks[t]["status"] in ("queued", "running")]
+        for tid in targets:
+            t = tasks.get(tid)
+            if t and t["status"] in ("queued", "running"):
+                pend.append(tid)
+        if not pend:
+            for tid in (ids or []):
+                t = tasks.get(tid)
+                if t:
+                    print("%s %s" % (tid, t["status"]))
+            print("all settled")
+            return
+        if deadline and now() > deadline:
+            print("timeout; still pending: " + ", ".join(pend))
+            sys.exit(4)
+        time.sleep(a.interval)
+
+
+def cmd_tail(a):
+    log = LOGS / ("%s.log" % task_id(a.id))
+    if not log.exists():
+        die("no log yet for %s" % a.id)
+    lines = log.read_text(errors="replace").splitlines()
+    print("\n".join(lines[-a.n:]))
+
+
+def cmd_nudge(a):
+    """Type text into an agent's tmux pane (for interactive sessions)."""
+    session = os.environ.get("ORCH_SESSION", "nova-orch")
+    panes = subprocess.run(["tmux", "list-panes", "-a", "-F", "#{@orch_id}|#{@orch_role}|#{pane_id}"],
+                           capture_output=True, text=True).stdout.split()
+    agent = normalize_agent(a.agent)
+    pid = next((parts[2] for pane in panes for parts in [pane.split("|")]
+                if len(parts) == 3 and parts[0] == session
+                and normalize_agent(parts[1]) == agent), None)
+    if not pid:
+        die("no pane for %s, is the team running? (nova-agents)" % a.agent)
+    subprocess.run(["tmux", "send-keys", "-t", pid, "-l", " ".join(a.text)])
+    time.sleep(0.5)  # an Enter right behind the text can be taken as part of a paste
+    subprocess.run(["tmux", "send-keys", "-t", pid, "Enter"])
+    with locked():
+        event("nudge", me(), agent, " ".join(a.text))
+    print("nudged %s" % a.agent)
+
+
+def cmd_reset(a):
+    if not a.yes:
+        die("this archives the whole board; re-run with --yes")
+    with locked():
+        arch = ORCH_HOME / "archive" / time.strftime("%Y%m%d-%H%M%S")
+        if arch.exists():
+            die("an archive already exists for this second; try again")
+        arch.mkdir(parents=True)
+        # Keep the lock inode and id counter in place for concurrent callers.
+        for path in STATE.iterdir():
+            if path not in (LOCK, COUNTER):
+                shutil.move(str(path), str(arch / path.name))
+        ensure()
+        init_agents()
+    print("archived to %s" % arch)
+
+
+# ---------------------------------------------------------------- argparse
+
+def task_arguments(s, edit=False):
+    s.add_argument("--to", required=not edit, type=normalize_agent,
+                   help="codex | gemini | sonnet | architect (claude) | any")
+    s.add_argument("--title", required=not edit)
+    body = s.add_mutually_exclusive_group()
+    body.add_argument("--body", help="task body, or - for stdin")
+    body.add_argument("--body-file", help="read the task body from a file")
+    s.add_argument("--deps", help="comma separated task ids")
+    s.add_argument("--files", help="comma separated paths this task owns")
+    s.add_argument("--cwd", help="working subfolder relative to the project root")
+    s.add_argument("--accept", help="acceptance criteria and verification commands")
+    s.add_argument("--priority", type=int, choices=(1, 2, 3), default=None if edit else 2)
+    s.add_argument("--effort", choices=EFFORTS, default=None if edit else "medium")
+    s.add_argument("--model", help="per-task model override; empty clears it")
+
+
+def option_values(parser, argv):
+    """Bind option values explicitly so empty and dash-prefixed text stays text."""
+    subparsers = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    command = subparsers.choices.get(argv[0]) if argv else None
+    if command is None:
+        return argv
+    actions = command._option_string_actions
+    out, i = [argv[0]], 1
+    while i < len(argv):
+        token = argv[i]
+        if token == "--":
+            out.extend(argv[i:])
+            break
+        action = actions.get(token)
+        if action is not None and action.nargs != 0 and i + 1 < len(argv):
+            value = argv[i + 1]
+            # A recognized flag still reports a missing value. Literal flags can
+            # always be passed as --body=--help, for example.
+            if value != "--" and value.split("=", 1)[0] not in actions:
+                out.append(token + "=" + value)
+                i += 2
+                continue
+        out.append(token)
+        i += 1
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(prog="orch", description="Nova Agents task and message bus")
+    sp = p.add_subparsers(dest="cmd")
+
+    def command(name, fn, help, aliases=()):
+        s = sp.add_parser(name, aliases=list(aliases), help=help, description=help)
+        s.set_defaults(fn=fn)
+        return s
+
+    def identity(s):
+        s.add_argument("--from", dest="frm", type=normalize_agent)
+
+    def task(s):
+        s.add_argument("id", type=task_id)
+
+    def json_flag(s):
+        s.add_argument("--json", action="store_true", help="print JSON")
+
+    command("init", cmd_init, "initialize the task board and agent records")
+    s = command("add", cmd_add, "create a queued task")
+    task_arguments(s); identity(s)
+    s = command("edit", cmd_edit, "edit supplied fields on a task that is not running")
+    task(s); task_arguments(s, edit=True)
+    s = command("list", cmd_list, "list tasks and their current status", ("ls",))
+    s.add_argument("--status"); s.add_argument("--to", type=normalize_agent)
+    s.add_argument("--all", action="store_true"); json_flag(s)
+    s = command("show", cmd_show, "show task details and results")
+    task(s); json_flag(s)
+    s = command("claim", cmd_claim, "claim the next ready task for an agent")
+    s.add_argument("agent", type=normalize_agent); json_flag(s)
+    s.add_argument("--model", help="fallback model for the claimed task")
+    s.add_argument("--model-map", help="task-effort=model pairs, e.g. low=a,medium=a,high=b")
+    s.add_argument("--force", action="store_true")
+
+    for name, fn, help in (("submit", cmd_submit, "submit a running task for review"),
+                           ("fail", cmd_fail, "mark a running task failed")):
+        s = command(name, fn, help); task(s); identity(s)
+        s.add_argument("--result"); s.add_argument("--result-file")
+    s = command("done", cmd_done, "mark a task done without review")
+    task(s); identity(s); s.add_argument("--result")
+    s = command("block", cmd_block, "stop a running task with a blocking reason")
+    task(s); identity(s); s.add_argument("--reason", required=True)
+    s = command("approve", cmd_approve, "approve a task and mark it done")
+    task(s); identity(s); s.add_argument("--note")
+    for name, fn, help in (("reject", cmd_reject, "request changes and queue a task again"),
+                           ("requeue", cmd_requeue, "queue a task again, optionally changing its lane or model")):
+        s = command(name, fn, help); task(s); identity(s)
+        s.add_argument("--to", type=normalize_agent)
+        s.add_argument("--effort", choices=EFFORTS); s.add_argument("--model")
+        if name == "reject":
+            s.add_argument("--note", required=True)
+    s = command("cancel", cmd_cancel, "cancel a task, including a running task")
+    task(s); identity(s); s.add_argument("--reason")
+    s = command("note", cmd_note, "append a note to a task")
+    task(s); identity(s); s.add_argument("text")
+    s = command("rm", cmd_rm, "move a task and its logs to trash")
+    task(s); s.add_argument("--force", action="store_true")
+    s = command("restore", cmd_restore, "restore a task and its logs from trash")
+    task(s)
+    s = command("trash", cmd_trash, "list removed tasks available to restore")
+    json_flag(s)
+
+    s = command("architect", cmd_architect, "show or set the architect for the next restart")
+    s.add_argument("provider", nargs="?", choices=PROVIDERS)
+    s.add_argument("--model"); s.add_argument("--effort", choices=RUN_EFFORTS)
+    s.add_argument("--reset", action="store_true"); json_flag(s)
+    s = command("model", cmd_model, "show or set lane models and run efforts")
+    s.add_argument("lane", nargs="?", choices=LANES)
+    s.add_argument("task_effort", nargs="?", choices=EFFORTS)
+    s.add_argument("model", nargs="?")
+    s.add_argument("--effort", choices=RUN_EFFORTS)
+    s.add_argument("--reset", action="store_true"); json_flag(s)
+    s = command("stats", cmd_stats, "show task counts, rework, durations, and hourly completions")
+    json_flag(s)
+
+    s = command("msg", cmd_msg, "send a message to an agent or all agents")
+    s.add_argument("--to", required=True, type=normalize_agent)
+    s.add_argument("--task", type=task_id); identity(s); s.add_argument("text", nargs="*")
+    s = command("inbox", cmd_inbox, "read and clear an agent inbox")
+    s.add_argument("agent", type=normalize_agent); s.add_argument("--peek", action="store_true")
+    s = command("log", cmd_log, "show recent board events")
+    s.add_argument("-n", type=int, default=30)
+    s = command("heartbeat", cmd_heartbeat, "update an agent heartbeat and activity", ("hb",))
+    s.add_argument("agent", type=normalize_agent); s.add_argument("--status", default="working")
+    s.add_argument("--task", type=task_id); s.add_argument("--note"); s.add_argument("--pid", type=int)
+    s.add_argument("--model"); s.add_argument("--provider", choices=PROVIDERS)
+    s.add_argument("--effort", choices=RUN_EFFORTS)
+    s.add_argument("--announce", action="store_true", help="also write the note to the event feed")
+    s = command("status", cmd_status, "show the team and board overview")
+    s.add_argument("--plain", action="store_true", help="disable colors")
+    s.add_argument("--tips", action="store_true", help="print handy commands")
+    s = command("wait", cmd_wait, "wait until tasks leave queued or running status")
+    s.add_argument("ids", nargs="*", type=task_id); s.add_argument("--timeout", type=int, default=0)
+    s.add_argument("--interval", type=int, default=5)
+    s = command("tail", cmd_tail, "show the last lines of a task log")
+    task(s); s.add_argument("-n", type=int, default=40)
+    s = command("nudge", cmd_nudge, "type a message into an interactive agent pane")
+    s.add_argument("agent", type=normalize_agent); s.add_argument("text", nargs="+")
+    s = command("reset", cmd_reset, "archive the board and initialize an empty board")
+    s.add_argument("--yes", action="store_true")
+
+    a = p.parse_args(option_values(p, sys.argv[1:]))
+    if not getattr(a, "fn", None):
+        p.print_help()
+        return
+    me()
+    if getattr(a, "model", None):
+        valid_model(a.model)
+    if getattr(a, "model_map", None):
+        for pair in a.model_map.split(","):
+            effort, sep, model = pair.partition("=")
+            if not sep or effort.strip() not in EFFORTS:
+                die("invalid model map; expected task-effort=model pairs")
+            if model.strip():
+                valid_model(model.strip())
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:  # e.g. `orch log | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(0)
+    except OSError as exc:
+        die(str(exc))

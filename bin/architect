@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# architect <run id> [goal]
+# Runs the selected architect CLI (claude, codex, or gemini) in the main pane.
+# When the architect exits cleanly with no running tasks, or the pane/tab is
+# closed, the rest of the team closes too. Bash 3.2 compatible.
+
+set -u
+RUN="${1:?run id}"; shift
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export ORCH_HOME="$HERE"
+# shellcheck source=/dev/null
+source "$HERE/config.sh"
+export PATH="$HERE/bin:$PATH"
+export ORCH_AGENT="architect"
+ORCH="$HERE/bin/orch"
+PROMPT_FILE="$HERE/prompts/architect.md"
+PLAYBOOK="$HERE/claude/skills/orchestrator/SKILL.md"
+
+# Clear inherited CLI session variables so the architect never inherits
+# another agent's active session.
+scrub_agent_env() {
+  local v
+  unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SSE_PORT \
+        CLAUDE_CODE_PARENT_SESSION_ID CLAUDE_CODE_SIMPLE CLAUDE_CODE_SAFE_MODE \
+        CLAUDE_CODE_TASK_LIST_ID \
+        CODEX_THREAD_ID CODEX_SESSION_ID CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED \
+        CODEX_INTERNAL_ORIGINATOR_OVERRIDE CODEX_CI CODEX_SHELL \
+        CODEX_MANAGED_BY_NPM CODEX_MANAGED_BY_BUN
+  for v in $(compgen -e); do
+    case "$v" in
+      ANTIGRAVITY_*|AGY_CONVERSATION_*|AGY_SESSION_*|AGY_LS_*) unset "$v" ;;
+    esac
+  done
+}
+scrub_agent_env
+
+close_team() {
+  trap '' HUP INT TERM
+  exec < /dev/null  # python won't start on the dead terminal of a closed tab
+  "$HERE/start.sh" --close-run "$RUN" >/dev/null 2>&1
+  exit 0
+}
+trap close_team HUP TERM
+trap : INT
+
+# Read provider, model, and effort from orch in one call.
+ARCH_INFO="$("$ORCH" architect --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    d = {}
+for key in ("provider", "model", "effort"):
+    val = d.get(key)
+    print("" if val is None else str(val).replace("\r", " ").replace("\n", " "))
+')"
+
+PROVIDER=""
+ARCH_MODEL=""
+ARCH_EFFORT=""
+{
+  IFS= read -r PROVIDER
+  IFS= read -r ARCH_MODEL
+  IFS= read -r ARCH_EFFORT
+} <<EOF
+$ARCH_INFO
+EOF
+
+case "$PROVIDER" in
+  claude|codex|gemini) ;;
+  *) PROVIDER="${ORCH_ARCHITECT:-claude}" ;;
+esac
+
+case "$PROVIDER" in
+  claude) CMD_STR="${ARCHITECT_CLAUDE_CMD:-${CLAUDE_CMD:-claude}}" ;;
+  codex)  CMD_STR="${ARCHITECT_CODEX_CMD:-codex --sandbox workspace-write --ask-for-approval on-request}" ;;
+  gemini) CMD_STR="${ARCHITECT_GEMINI_CMD:-agy}" ;;
+esac
+
+read -r -a BASE_CMD <<< "$CMD_STR"
+BIN="${BASE_CMD[0]}"
+
+if ! command -v "$BIN" >/dev/null 2>&1; then
+  HB_OFF=(architect --status offline --provider "$PROVIDER" --note "$BIN not installed")
+  [ -n "$ARCH_MODEL" ] && HB_OFF+=(--model "$ARCH_MODEL")
+  [ -n "$ARCH_EFFORT" ] && HB_OFF+=(--effort "$ARCH_EFFORT")
+  "$ORCH" hb "${HB_OFF[@]}" >/dev/null 2>&1
+  printf "'%s' not found on PATH (architect provider: %s).\n" "$BIN" "$PROVIDER"
+  printf "Install it, log in, then press Enter to retry (or Ctrl-D to close): "
+  read -r _ || close_team
+  exec "$0" "$RUN" "$@"
+fi
+
+HB_ARGS=(architect --status idle --provider "$PROVIDER" --pid $$ --note "waiting for a goal")
+[ -n "$ARCH_MODEL" ] && HB_ARGS+=(--model "$ARCH_MODEL")
+[ -n "$ARCH_EFFORT" ] && HB_ARGS+=(--effort "$ARCH_EFFORT")
+"$ORCH" hb "${HB_ARGS[@]}" >/dev/null
+
+# Check whether ORCH_HOME sits outside ORCH_PROJECT_ROOT so codex/agy can still
+# read the playbook and run orch against state/.
+OUTSIDE_ROOT=0
+case "$HERE" in
+  "$ORCH_PROJECT_ROOT"|"$ORCH_PROJECT_ROOT"/*) OUTSIDE_ROOT=0 ;;
+  *) OUTSIDE_ROOT=1 ;;
+esac
+
+build_external_prompt() {
+  local base="" goal="${1:-}"
+  [ -f "$PROMPT_FILE" ] && base="$(cat "$PROMPT_FILE")"
+  printf "%s\n\nBefore acting, read the orchestrator playbook at %s and follow it." "$base" "$PLAYBOOK"
+  if [ -n "$goal" ]; then
+    printf "\n\nGoal: %s" "$goal"
+  else
+    printf "\n\nRun the start-of-session checks (orch hb architect --status idle, orch status, orch inbox architect, orch ls) and wait for the user's goal."
+  fi
+}
+
+while true; do
+  GOAL_TEXT="${*:-}"
+  RUN_CMD=("${BASE_CMD[@]}")
+  case "$PROVIDER" in
+    claude)
+      [ -n "$ARCH_MODEL" ] && RUN_CMD+=(--model "$ARCH_MODEL")
+      [ -n "$ARCH_EFFORT" ] && [ "$ARCH_EFFORT" != "none" ] && RUN_CMD+=(--effort "$ARCH_EFFORT")
+      [ -f "$PROMPT_FILE" ] && RUN_CMD+=(--append-system-prompt "$(cat "$PROMPT_FILE")")
+      [ -n "$GOAL_TEXT" ] && RUN_CMD+=("Use the orchestrator skill. Goal: $GOAL_TEXT")
+      ;;
+    codex)
+      [ -n "$ARCH_MODEL" ] && RUN_CMD+=(--model "$ARCH_MODEL")
+      [ -n "$ARCH_EFFORT" ] && RUN_CMD+=(-c "model_reasoning_effort=$ARCH_EFFORT")
+      [ "$OUTSIDE_ROOT" -eq 1 ] && RUN_CMD+=(--add-dir "$HERE")
+      RUN_CMD+=("$(build_external_prompt "$GOAL_TEXT")")
+      ;;
+    gemini)
+      [ -n "$ARCH_MODEL" ] && RUN_CMD+=(--model "$ARCH_MODEL")
+      [ -n "$ARCH_EFFORT" ] && RUN_CMD+=(--effort "$ARCH_EFFORT")
+      [ "$OUTSIDE_ROOT" -eq 1 ] && RUN_CMD+=(--add-dir "$HERE")
+      RUN_CMD+=(--prompt-interactive "$(build_external_prompt "$GOAL_TEXT")")
+      ;;
+  esac
+
+  "${RUN_CMD[@]}"
+  RC=$?
+  RUNNING="$("$ORCH" ls --status running | grep -c '^T-')"
+  # Close right away unless that would interrupt a worker or hide an error.
+  [ "$RC" -eq 0 ] && [ "$RUNNING" -eq 0 ] && close_team
+  echo
+  [ "$RC" -ne 0 ] && echo "Architect ($PROVIDER) exited with code $RC."
+  [ "$RUNNING" -gt 0 ] && echo "$RUNNING task(s) still running. Closing puts them back in the queue."
+  printf "Enter = close the team, r = reopen architect: "
+  read -r ANSWER || close_team
+  [ "$ANSWER" = "r" ] || close_team
+  set --
+done
