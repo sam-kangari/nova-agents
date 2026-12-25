@@ -38,6 +38,26 @@ S="$ORCH_SESSION"
 ROOT="$ORCH_PROJECT_ROOT"
 ORCH="$HERE/bin/orch"
 
+# Refuse other frontends before inspecting panes or signalling any workers.
+read_team() {
+  local info
+  info="$("$ORCH" team --json)" || return $?
+  eval "$(printf '%s' "$info" | python3 -c '
+import json, shlex, sys
+d = json.load(sys.stdin)
+for key in ("owner", "run", "live"):
+    print("TEAM_%s=%s" % (key.upper(), shlex.quote(str(d.get(key) or ""))))
+')"
+}
+
+check_frontend() {
+  read_team || return $?
+  if [ "$TEAM_LIVE" = True ] && [ "$TEAM_OWNER" != tmux ]; then
+    echo "team held by $TEAM_OWNER run $TEAM_RUN; use that frontend to stop it" >&2
+    return 6
+  fi
+}
+
 # --- finding and closing a running team --------------------------------------
 # Every window we open carries @orch_id (which team), @orch_run (which launch),
 # @orch_win (main or monitor), and @orch_architect (provider), so nothing
@@ -111,7 +131,9 @@ stop_workers() {
 
 # close_team [run]
 close_team() {
-  local wins
+  local wins release_run
+  check_frontend || return $?
+  release_run="${1:-$TEAM_RUN}"
   trap '' HUP
   stop_workers "${1:-}"
   wins="$(team_windows "${1:-}")"
@@ -119,6 +141,7 @@ close_team() {
   if [ -z "${1:-}" ] || [ -z "$(team_windows | grep -vxF "$wins")" ]; then
     "$ORCH" hb architect --status offline --note "closed" >/dev/null 2>&1
   fi
+  [ -z "$release_run" ] || "$ORCH" team release --run "$release_run" >/dev/null
   [ -n "${wins// /}" ] || return 1
   kill_windows "$wins"
 }
@@ -126,6 +149,8 @@ close_team() {
 # --- commands ----------------------------------------------------------------
 if [ "${1:-}" = "--close-run" ]; then
   close_team "${2:?run id}"
+  RC=$?
+  [ "$RC" -eq 6 ] && exit 6
   exit 0
 fi
 
@@ -177,6 +202,8 @@ done
 case "$CMD" in
   help) sed -n '2,22p' "$HERE/start.sh"; exit 0 ;;
 esac
+
+check_frontend || exit $?
 
 if ! command -v tmux >/dev/null 2>&1; then
   echo "tmux not found. brew install tmux"; exit 1
@@ -242,6 +269,20 @@ except Exception:
   exit 0
 fi
 
+# Release only the observed tmux run, then acquire without force so a racing
+# app launch cannot be overwritten between the ownership check and acquire.
+RUN="$(date +%s)-$$"
+check_frontend || exit $?
+if [ "$TEAM_OWNER" = tmux ]; then
+  "$ORCH" team release --run "$TEAM_RUN" >/dev/null || exit $?
+fi
+"$ORCH" team acquire --owner tmux --run "$RUN" --pid "$$" || exit $?
+LAUNCH_READY=""
+release_failed_launch() {
+  [ -n "$LAUNCH_READY" ] || "$ORCH" team release --run "$RUN" >/dev/null 2>&1
+}
+trap release_failed_launch EXIT
+
 # Anything older goes away once the new tabs exist. This may run inside one of
 # the old panes, so they are closed last.
 OLD="$(stale_windows) $(team_windows)"
@@ -264,8 +305,7 @@ except Exception:
 ')"
 [ -n "$ARCH_PROVIDER" ] || ARCH_PROVIDER="${ORCH_ARCHITECT:-claude}"
 
-RUN="$(date +%s)-$$"
-ENV_LINE="export ORCH_HOME='$HERE' ORCH_SESSION='$S' ORCH_WORKERS='$ORCH_WORKERS' PATH='$HERE/bin':\$PATH"
+ENV_LINE="export ORCH_HOME='$HERE' ORCH_SESSION='$S' ORCH_WORKERS='$ORCH_WORKERS' ORCH_FRONTEND=tmux PATH='$HERE/bin':\$PATH"
 
 # --- build layout -----------------------------------------------------------
 OWN_SESSION=""
@@ -409,6 +449,7 @@ if [ -n "$GOAL" ]; then
   ARCH_LINE="$ARCH_LINE '$QGOAL'"
 fi
 tmux send-keys -t "$P_ARCH" "$ARCH_LINE" Enter
+LAUNCH_READY=1
 
 tmux select-pane -t "$P_ARCH"
 if [ -n "${TMUX:-}" ]; then

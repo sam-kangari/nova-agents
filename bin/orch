@@ -30,6 +30,7 @@ AGENTS = STATE / "agents"
 LOGS = STATE / "logs"
 INBOX = STATE / "inbox"
 EVENTS = STATE / "events.jsonl"
+TEAM = STATE / "team.json"
 LOCK = STATE / ".lock"
 COUNTER = STATE / ".counter"
 TRASH = STATE / "trash"
@@ -223,7 +224,7 @@ def config_defaults():
     global _DEFAULTS
     if _DEFAULTS is not None:
         return _DEFAULTS
-    keys = ["ORCH_ARCHITECT", "ORCH_WORKERS", "ORCH_DASH_MOTION", "ORCH_POLL",
+    keys = ["ORCH_PROJECT_ROOT", "ORCH_ARCHITECT", "ORCH_WORKERS", "ORCH_DASH_MOTION", "ORCH_POLL",
             "ORCH_TASK_TIMEOUT_MIN", "CODEX_CMD", "GEMINI_CMD", "SONNET_CMD",
             "OLLAMA_CMD", "LMSTUDIO_CMD"]
     for lane in BUILTINS:
@@ -743,17 +744,23 @@ def cmd_trash(a):
         print("(trash is empty)")
 
 
-def read_records(path):
+def read_records(path, limit=None):
+    if limit == 0:
+        return []
     try:
         lines = path.read_text().splitlines()
     except FileNotFoundError:
         return []
     records = []
-    for line in lines:
+    for line in reversed(lines) if limit is not None else lines:
         try:
             records.append(normalize_record(json.loads(line)))
         except json.JSONDecodeError:
             continue
+        if len(records) == limit:
+            break
+    if limit is not None:
+        records.reverse()
     return records
 
 
@@ -857,6 +864,85 @@ def cmd_init(a):
     with locked():
         init_agents()
     print(str(STATE))
+
+
+def team_status():
+    record = read_json(TEAM)
+    if not record:
+        return {"live": False, "owner": None, "run": None, "pid": None, "started": None}
+    live = now() - record["started"] < 30
+    if not live:
+        try:
+            os.kill(record["pid"], 0)
+            live = True
+        except PermissionError:
+            live = True
+        except ProcessLookupError:
+            pass
+    return dict(record, live=live)
+
+
+def cmd_team(a):
+    with locked():
+        if not a.action:
+            team = team_status()
+            if a.json:
+                print(json.dumps(team))
+            elif team["run"] is None:
+                print("no team")
+            else:
+                print("%s %s pid %s (%s)" % (team["owner"], team["run"], team["pid"],
+                                             "live" if team["live"] else "stale"))
+            return
+        require_settings_editor(settings())
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", a.run):
+            die("invalid run id")
+        team = team_status()
+        same_run = team["run"] == a.run
+        if a.action == "release":
+            if same_run:
+                TEAM.unlink()
+                event("team", me(), text="released %s %s" % (team["owner"], a.run))
+            return
+        if not 0 < a.pid <= 2**31 - 1:
+            die("invalid pid")
+        if team["live"] and not same_run and not a.force:
+            die("team held by %s run %s" % (team["owner"], team["run"]), 6)
+        write_json(TEAM, {"owner": a.owner, "run": a.run, "pid": a.pid,
+                          "started": team["started"] if same_run else now()})
+        event("team", me(), text="acquired %s %s" % (a.owner, a.run))
+
+
+def cmd_snapshot(a):
+    if not 0 <= a.events <= 1000:
+        die("--events must be between 0 and 1000")
+    with locked():
+        data = settings()
+        root = Path(config_defaults().get("ORCH_PROJECT_ROOT") or ORCH_HOME.parent).resolve()
+        architect = dict(architect_settings(data), heartbeat=read_agent("architect") or None)
+        models = model_settings(data)
+        agents = [dict(agent, heartbeat=read_agent(name) or None, models=models[name])
+                  for name, agent in agent_registry(data).items()]
+        tasks = []
+        counts = dict.fromkeys(STATUSES, 0)
+        for path in TASKS.glob("T-*.json"):
+            try:
+                task = read_json(path)
+                if (not isinstance(task, dict) or not isinstance(task.get("id"), str)
+                        or task.get("status") not in STATUSES):
+                    continue
+                tasks.append(normalize_record(task))
+            except (OSError, RecursionError, SystemExit):  # Unreadable files or invalid identities.
+                continue
+            counts[task["status"]] += 1
+        tasks.sort(key=lambda task: task["id"])
+        snapshot = {
+            "schema": 1, "now": now(), "project": {"name": root.name, "root": str(root)},
+            "team": team_status(), "architect": architect, "agents": agents,
+            "tasks": tasks, "counts": counts, "config": config_settings(data),
+            "events": read_records(EVENTS, a.events),
+        }
+    print(json.dumps(snapshot, ensure_ascii=False))
 
 
 def validate_deps(tid, deps):
@@ -1357,11 +1443,16 @@ def cmd_tail(a):
 
 
 def cmd_nudge(a):
-    """Type text into an agent's tmux pane (for interactive sessions)."""
+    agent = normalize_agent(a.agent)
+    with locked():
+        team = team_status()
+        if team["live"] and team["owner"] != "tmux":
+            event("nudge", me(), agent, " ".join(a.text))
+            print("nudged")
+            return
     session = os.environ.get("ORCH_SESSION", "nova-orch")
     panes = subprocess.run(["tmux", "list-panes", "-a", "-F", "#{@orch_id}|#{@orch_role}|#{pane_id}"],
                            capture_output=True, text=True).stdout.split()
-    agent = normalize_agent(a.agent)
     pid = next((parts[2] for pane in panes for parts in [pane.split("|")]
                 if len(parts) == 3 and parts[0] == session
                 and normalize_agent(parts[1]) == agent), None)
@@ -1383,9 +1474,9 @@ def cmd_reset(a):
         if arch.exists():
             die("an archive already exists for this second; try again")
         arch.mkdir(parents=True)
-        # Keep the lock inode and id counter in place for concurrent callers.
+        # Keep the lock inode, team ownership and id counter for concurrent callers.
         for path in STATE.iterdir():
-            if path not in (LOCK, COUNTER):
+            if path not in (LOCK, COUNTER, TEAM):
                 shutil.move(str(path), str(arch / path.name))
         ensure()
         init_agents()
@@ -1456,6 +1547,18 @@ def main():
         s.add_argument("--json", action="store_true", help="print JSON")
 
     command("init", cmd_init, "initialize the task board and agent records")
+    s = command("team", cmd_team, "show or change team ownership")
+    json_flag(s)
+    actions = s.add_subparsers(dest="action")
+    acquire = actions.add_parser("acquire")
+    acquire.add_argument("--owner", required=True, choices=("tmux", "app", "headless"))
+    acquire.add_argument("--run", required=True)
+    acquire.add_argument("--pid", required=True, type=int)
+    acquire.add_argument("--force", action="store_true")
+    actions.add_parser("release").add_argument("--run", required=True)
+    s = command("snapshot", cmd_snapshot, "read the whole board as JSON")
+    s.add_argument("--json", action="store_true", required=True)
+    s.add_argument("--events", type=int, default=100)
     s = command("add", cmd_add, "create a queued task")
     task_arguments(s); identity(s)
     s = command("edit", cmd_edit, "edit supplied fields on a task that is not running")

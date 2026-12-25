@@ -237,6 +237,7 @@ record_path = os.environ.get("FAKE_CLI_RECORD")
 if record_path:
     entry = {{
         "cli": NAME,
+        "pid": os.getpid(),
         "argv": sys.argv[1:],
         "cwd": os.getcwd(),
         "env": dict(os.environ),
@@ -356,6 +357,51 @@ class LauncherWorkspaceMixin:
             "record_file": record_file, "env": env,
         }
 
+    def configure_process_listing(self, ws):
+        # Exercise the real system scanner whenever the test environment permits.
+        ps = shutil.which("ps")
+        try:
+            subprocess.run([ps, "-axo", "pid=,pgid="], check=True,
+                           capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError, TypeError):
+            pass
+        else:
+            (ws["fake_bin"] / "ps").symlink_to(ps)
+            return
+        # Restrict the process-list fixture to pids launched by this test. The
+        # supervisor still verifies real session ids and signals real groups.
+        make_executable(ws["fake_bin"] / "ps", """#!{python}
+import json, os
+from pathlib import Path
+root = Path({root!r})
+pids = set()
+for name in ("team.out", "app.out"):
+    path = root / name
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try:
+                event = json.loads(line)
+                if event.get("type") == "worker_started":
+                    pids.add(event["pid"])
+            except ValueError:
+                pass
+for path in list(root.glob("*pids.json")) + list((root / "project/.orchestra/state/agents").glob("*.json")):
+    try:
+        record = json.loads(path.read_text())
+        if "pid" in record:
+            pids.add(record["pid"])
+        else:
+            pids.update(record.values())
+    except ValueError:
+        pass
+for pid in pids:
+    if isinstance(pid, int) and pid > 0:
+        try:
+            print(pid, os.getpgid(pid))
+        except ProcessLookupError:
+            pass
+""".format(python=sys.executable, root=str(ws["root"])))
+
     def run_orch(self, ws, *args, check=True):
         return subprocess.run(
             [sys.executable, str(ws["kit"] / "bin" / "orch")] + list(args),
@@ -374,6 +420,24 @@ class LauncherWorkspaceMixin:
 
 
 class ArchitectTests(LauncherWorkspaceMixin, unittest.TestCase):
+    def test_app_frontend_preserves_team_and_returns_cli_exit_code(self):
+        ws = self.make_workspace(fake_bins=("codex",))
+        self.run_orch(ws, "init")
+        self.run_orch(ws, "architect", "codex")
+        self.run_orch(ws, "team", "acquire", "--owner", "app", "--run", "app-team",
+                      "--pid", str(os.getpid()))
+        before = self.run_orch(ws, "team", "--json").stdout
+        for code in (0, 9):
+            env = dict(ws["env"], ORCH_FRONTEND="app", FAKE_CLI_MODE="exit", FAKE_CLI_EXIT=str(code))
+            result = subprocess.run(
+                ["/bin/bash", str(ws["kit"] / "bin/architect"), "app-team"],
+                env=env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
+            self.assertNotIn("Enter = close", result.stdout)
+            self.assertEqual(self.run_orch(ws, "team", "--json").stdout, before)
+            self.assertIsNone(self.read_tmux(ws))
+
     def test_claude_architect_flags_heartbeat_and_env_isolation(self):
         ws = self.make_workspace()
         self.run_orch(ws, "init")
@@ -495,6 +559,59 @@ class StartScriptTests(LauncherWorkspaceMixin, unittest.TestCase):
             cwd=str(ws["proj"]), env=ws["env"], capture_output=True, text=True, timeout=15, check=check,
         )
 
+    def test_live_app_team_refuses_open_restart_and_close(self):
+        ws = self.make_workspace()
+        self.configure_process_listing(ws)
+        self.run_orch(ws, "init")
+        for agent in ("gemini", "sonnet"):
+            self.run_orch(ws, "agent", "disable", agent)
+        tid = self.run_orch(ws, "add", "--to", "codex", "--title", "App task").stdout.strip()
+        pid_file = ws["root"] / "app-cli-pids.json"
+        env = dict(ws["env"], ORCH_POLL="1", FAKE_CLI_MODE="sleep_with_child",
+                   FAKE_CLI_PID_FILE=str(pid_file))
+        out_path = ws["root"] / "app.out"
+        def clean_test_pids():
+            pids = []
+            if pid_file.exists():
+                pids.extend(json.loads(pid_file.read_text()).values())
+            if out_path.exists():
+                pids.extend(e["pid"] for e in map(json.loads, out_path.read_text().splitlines())
+                            if e["type"] == "worker_started")
+            for pid in pids:
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        self.addCleanup(clean_test_pids)
+        with open(out_path, "w") as out:
+            proc = subprocess.Popen([str(ws["kit"] / "bin/team"), "run", "--owner", "app", "--run", "app-live"],
+                                    env=env, stdout=out, stderr=subprocess.PIPE, text=True)
+            try:
+                self.assertTrue(wait_until(pid_file.exists))
+                for args in ((), ("restart",), ("kill",), ("--close-run", "app-live")):
+                    result = self.run_start(ws, *args, check=False)
+                    self.assertEqual(result.returncode, 6, (args, result.stdout, result.stderr))
+                    self.assertIn("app", result.stderr)
+                    self.assertIn("app-live", result.stderr)
+                    self.assertIsNone(self.read_tmux(ws))
+                    self.assertIsNone(proc.poll())
+            finally:
+                proc.terminate()
+                proc.wait(timeout=15)
+                errors = proc.stderr.read()
+                proc.stderr.close()
+        self.assertEqual(proc.returncode, 0, errors)
+        pids = list(json.loads(pid_file.read_text()).values())
+        pids.extend(e["pid"] for e in map(json.loads, out_path.read_text().splitlines())
+                    if e["type"] == "worker_started")
+        self.assertTrue(wait_until(lambda: all(not pid_alive(p) for p in pids)), pids)
+        self.assertIsNone(json.loads(self.run_orch(ws, "team", "--json").stdout)["run"])
+        self.assertEqual(json.loads(self.run_orch(ws, "show", tid, "--json").stdout)["status"], "queued")
+
     def test_architect_subcommand_shows_and_sets_without_opening(self):
         ws = self.make_workspace()
         show = self.run_start(ws, "architect")
@@ -520,6 +637,10 @@ class StartScriptTests(LauncherWorkspaceMixin, unittest.TestCase):
         self.assertIn("ORCH_AGENT=architect", arch_pane["keys"][0][0])
         self.assertIn("first goal", arch_pane["keys"][0][0])
 
+        first_lock = json.loads(self.run_orch(ws, "team", "--json").stdout)
+        self.assertEqual(first_lock["owner"], "tmux")
+        self.assertEqual(first_lock["run"], win["options"]["@orch_run"])
+
         # Opening again with a goal nudges the architect pane.
         self.run_start(ws, "second goal")
         state = self.read_tmux(ws)
@@ -544,6 +665,13 @@ class StartScriptTests(LauncherWorkspaceMixin, unittest.TestCase):
         arch_pane = next(p for p in state["panes"].values() if p["options"].get("@orch_role") == "architect")
         self.assertEqual(arch_pane["options"]["@title"], "CODEX - architect")
 
+        restarted_lock = json.loads(self.run_orch(ws, "team", "--json").stdout)
+        self.assertNotEqual(restarted_lock["run"], first_lock["run"])
+        self.assertEqual(restarted_lock["run"], win["options"]["@orch_run"])
+        # An old architect closing cannot release the new run.
+        self.run_start(ws, "--close-run", first_lock["run"])
+        self.assertEqual(json.loads(self.run_orch(ws, "team", "--json").stdout)["run"], restarted_lock["run"])
+
         # Restart with gemini opens a GEMINI - architect pane.
         self.run_start(ws, "restart", "--architect", "gemini")
         state = self.read_tmux(ws)
@@ -558,6 +686,7 @@ class StartScriptTests(LauncherWorkspaceMixin, unittest.TestCase):
         self.assertEqual(self.read_tmux(ws)["windows"], {})
         hb = json.loads((ws["kit"] / "state/agents/architect.json").read_text())
         self.assertEqual(hb["status"], "offline")
+        self.assertIsNone(json.loads(self.run_orch(ws, "team", "--json").stdout)["run"])
 
     def test_disabled_lane_and_six_agent_two_row_layout(self):
         ws = self.make_workspace()
