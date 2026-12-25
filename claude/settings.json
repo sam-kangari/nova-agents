@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(orch:*)",
+      "Bash(.orchestra/bin/orch:*)",
+      "Read(.orchestra/**)",
+      "Edit(.orchestra/plans/**)",
+      "Write(.orchestra/plans/**)"
+    ]
+  }
+}

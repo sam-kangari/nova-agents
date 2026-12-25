@@ -467,8 +467,11 @@ class TerminalTests(Board):
             drain(1.0 if step == "\n" else 0.12)
         os.write(fd, b"q")
         status = None
-        for _ in range(100):
+        # Linux reports a closed terminal at once, so wait on the clock, not on reads
+        deadline = time.time() + 10
+        while time.time() < deadline:
             drain(0.05)
+            time.sleep(0.02)
             done, status = os.waitpid(pid, os.WNOHANG)
             if done:
                 break
