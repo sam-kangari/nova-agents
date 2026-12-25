@@ -40,11 +40,14 @@ close_team() {
   "$HERE/start.sh" --close-run "$RUN" >/dev/null 2>&1
   exit 0
 }
-trap close_team HUP TERM
-trap : INT
+if [ "${ORCH_FRONTEND:-tmux}" != app ]; then
+  "$ORCH" team acquire --owner tmux --run "$RUN" --pid "$$" || exit $?
+  trap close_team HUP TERM
+  trap : INT
+fi
 
 # Read provider, model, and effort from orch in one call.
-ARCH_INFO="$("$ORCH" architect --json 2>/dev/null | python3 -c '
+ARCH_INFO="$("$ORCH" architect --json 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -86,6 +89,7 @@ if ! command -v "$BIN" >/dev/null 2>&1; then
   [ -n "$ARCH_EFFORT" ] && HB_OFF+=(--effort "$ARCH_EFFORT")
   "$ORCH" hb "${HB_OFF[@]}" >/dev/null 2>&1
   printf "'%s' not found on PATH (architect provider: %s).\n" "$BIN" "$PROVIDER"
+  [ "${ORCH_FRONTEND:-tmux}" = app ] && exit 127
   printf "Install it, log in, then press Enter to retry (or Ctrl-D to close): "
   read -r _ || close_team
   exec "$0" "$RUN" "$@"
@@ -141,6 +145,7 @@ while true; do
 
   "${RUN_CMD[@]}"
   RC=$?
+  [ "${ORCH_FRONTEND:-tmux}" = app ] && exit "$RC"
   RUNNING="$("$ORCH" ls --status running | grep -c '^T-')"
   # Close right away unless that would interrupt a worker or hide an error.
   [ "$RC" -eq 0 ] && [ "$RUNNING" -eq 0 ] && close_team

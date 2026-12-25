@@ -1,6 +1,6 @@
 # Commands reference
 
-This page documents the `nova-agents` launcher (`start.sh`) and the `orch` task and message bus CLI (`bin/orch`).
+This page documents the `nova-agents` launcher (`start.sh`), the `orch` task and message bus CLI (`bin/orch`), and the headless worker supervisor (`bin/team`).
 
 ## Launcher (`nova-agents`)
 
@@ -21,6 +21,8 @@ Aliases for `kill`: `stop`, `close`, `quit`, `exit`.
 Behavior notes:
 - Inside an existing `tmux` session, the team opens as a `nova-agents` window in your current session. Outside `tmux`, it starts a dedicated session (`ORCH_SESSION`, default `nova-orch`).
 - If a team is already running with a different architect and you pass `--architect NAME`, the launcher saves the new choice and tells you to run `nova-agents restart` to switch panes.
+- Before opening or closing panes, `start.sh` checks `orch team --json`. If a live `app` or `headless` team holds the lock, `start.sh` prints `team held by <owner> run <run>; use that frontend to stop it` to stderr and exits `6` without opening or stopping anything (`nova-agents kill` also refuses to stop an `app` or `headless` team).
+- `start.sh` acquires the team lock as `tmux`, and `bin/architect` re-acquires for the same run with its own PID while open. When `ORCH_FRONTEND=app` is set, `bin/architect` skips acquiring the `tmux` lock, skips closing the team on exit, and skips interactive prompts (exiting with the CLI's exit code, or `127` if the CLI binary is missing).
 
 ## Board CLI (`orch`)
 
@@ -37,14 +39,14 @@ Environment defaults:
 Initialize `$ORCH_HOME/state/` (`tasks/`, `agents/`, `logs/`, `inbox/`, `trash/`), `events.jsonl`, `.lock`, and default offline heartbeat files.
 
 #### `orch status [--plain] [--tips]`
-Print a summary of all agents (`architect`, `codex`, `gemini`, `sonnet`), active tasks, models, heartbeat ages, task status counts, and a completion bar.
+Print a summary of all registered agents (`architect`, built-in lanes `codex`, `gemini`, `sonnet`, and any added agents), active tasks, models, heartbeat ages, task status counts, and a completion bar. Disabled agents appear as `off`.
 - `--plain`: disable ANSI colors.
 - `--tips`: print a short command reminder line at the bottom.
 
 #### `orch list` (alias `orch ls`) `[--status LIST] [--to AGENT] [--all] [--json]`
 List tasks on the board. By default, shows open tasks (`queued`, `running`, `review`, `blocked`) plus tasks finished within the last hour.
 - `--status`: comma-separated statuses to include (`queued`, `running`, `review`, `blocked`, `done`, `failed`, `cancelled`).
-- `--to`: filter by assigned lane (`architect`, `codex`, `gemini`, `sonnet`, `any`).
+- `--to`: filter by assigned lane (any registered agent, `architect`, `claude`, or `any`).
 - `--all`: include all finished tasks regardless of age.
 - `--json`: output a JSON array of matching task objects.
 
@@ -61,19 +63,32 @@ Print the last `N` events (default `30`) from `state/events.jsonl`.
 Show per-lane and overall metrics (`done`, `failed`, `review`, `queued`, `rework`, `avg_seconds`, `busy_seconds`) and a 24-hour completion histogram (`per_hour`, oldest hour first). `rework` counts `reject` events.
 
 #### `orch reset --yes`
-Archive the current `state/` folder to `archive/YYYYMMDD-HHMMSS/` and initialize a clean board. `--yes` is required.
+Archive the current `state/` folder to `archive/YYYYMMDD-HHMMSS/` and initialize a clean board. `--yes` is required. Keeps `state/.lock`, `state/.counter`, and `state/team.json` in place.
+
+#### `orch snapshot --json [--events N]`
+Read the board, config, agent registry, heartbeats, team status, and recent events under the board lock (`state/.lock`) and print one JSON object (`schema: 1`).
+- `--json` is required.
+- `--events N`: number of recent events to include (`0` to `1000`, default `100`, newest last; exits `1` if out of range).
+- Returns `{"schema", "now", "project", "team", "architect", "agents", "tasks", "counts", "config", "events"}`:
+  - `project`: `{"name", "root"}` resolved from `ORCH_PROJECT_ROOT`.
+  - `team`: same structure as `orch team --json`.
+  - `architect`: `orch architect --json` fields plus `heartbeat` (`null` if absent).
+  - `agents`: `orch agent --json` entries, each with `heartbeat` (`null` if absent) and `models` (`low`, `medium`, `high`).
+  - `tasks`: valid task objects sorted by `id` (unreadable or invalid task files are skipped rather than failing).
+  - `counts`: counts for every status (`queued`, `running`, `review`, `blocked`, `done`, `failed`, `cancelled`).
+  - `config`: same structure as `orch config --json`.
 
 ### Task creation and editing
 
 #### `orch add --to AGENT --title TITLE [options]`
 Create a new `queued` task and print its generated `T-XXXX` ID.
-- `--to AGENT`: `codex | gemini | sonnet | architect | claude | any`.
+- `--to AGENT`: any registered agent, `architect`, `claude`, or `any`. Assigning to a disabled agent still queues the task and prints a warning to stderr.
 - `--title TITLE`: short task title.
 - `--body TEXT|-`: task instructions (`-` reads from stdin).
 - `--body-file PATH`: read body from a file.
 - `--deps ID,...`: comma-separated task IDs that must reach `done` before this task can be claimed.
 - `--files PATH,...`: comma-separated file paths or globs owned by this task.
-- `--cwd DIR`: subdirectory relative to `ORCH_PROJECT_ROOT` where the worker runs.
+- `--cwd DIR`: subdirectory relative to `ORCH_PROJECT_ROOT` where the worker runs. A folder outside the project, also through a link, blocks the task.
 - `--accept TEXT`: acceptance criteria and verification commands.
 - `--priority 1|2|3`: `1` high, `2` normal (default), `3` low.
 - `--effort low|medium|high`: task effort tier (default `medium`).
@@ -85,6 +100,10 @@ Modify fields on an existing task. Only the flags you pass are changed; passing 
 - Allowed on any status except `running` (exits `1` if `running`; cancel the task first).
 - Supported flags: `--title`, `--body`, `--body-file`, `--to`, `--priority`, `--effort`, `--model`, `--deps`, `--files`, `--cwd`, `--accept`.
 - `--deps` validates that every referenced ID exists and rejects self-dependencies or cycles.
+- Changing `--priority` clears any saved `order` on the task.
+
+#### `orch move ID (--before ID2 | --after ID2)`
+Reorder a `queued` task relative to another distinct `queued` task (any agent mix is allowed). Copies `ID2`'s `priority`, sets a numeric `order` placing `ID` next to `ID2` (renumbering peers in that priority if the gap becomes too small), and logs one `move` event. Queue order everywhere is `(priority, order or created, id)`; `order` is omitted from task JSON and `orch snapshot --json` until set.
 
 #### `orch note ID TEXT [--from AGENT]`
 Append a timestamped note to a task without changing its status.
@@ -92,8 +111,8 @@ Append a timestamped note to a task without changing its status.
 ### Worker lifecycle
 
 #### `orch claim AGENT [--model M] [--model-map MAP] [--force] [--json]`
-Atomically claim the highest-priority (then oldest) `queued` task assigned to `AGENT` or `any` whose `--deps` are all `done`. Exits `3` if no task is ready.
-- Resolves the task model in precedence order: `model_override`, `settings.json` lane cell, `--model-map` (`low=a,medium=b,high=c`), `--model`.
+Atomically claim the next `queued` task in `(priority, order or created, id)` order assigned to `AGENT` or `any` whose `--deps` are all `done`. Exits `3` if no task is ready or if `AGENT` is disabled in the registry (disabling an agent does not stop a task that is already `running`).
+- Resolves the task model in precedence order: `model_override`, `settings.json` lane cell, `--model-map` (`low=a,medium=b,high=c`), `--model`, then type/lane defaults.
 - Records `run_effort` on the task (from `settings.json` lane cell effort, else `*_EFFORT_MAP`, else task `effort`).
 - Appends a run entry to `runs` on the task.
 - `--force`: claim a new task even if another task is already `running` for `AGENT`.
@@ -117,17 +136,19 @@ Block until all given task IDs (or all `queued`/`running` tasks if none are list
 
 ### Review, rework, cancellation, and trash
 
-#### `orch approve ID [--note TEXT] [--from AGENT]`
+#### `orch approve ID [--note TEXT] [--if-status STATUS] [--from AGENT]`
 Mark a task `done` and record an optional approval note.
 
-#### `orch reject ID --note TEXT [--to AGENT] [--effort low|medium|high] [--model M] [--from AGENT]`
-Return a task to `queued` with rework notes and emit a `reject` event. Optionally reassign `--to`, change `--effort`, or set a `--model` override.
+#### `orch reject ID --note TEXT [--to AGENT] [--effort low|medium|high] [--model M] [--if-status STATUS] [--from AGENT]`
+Return a task to `queued` with rework notes, clear any saved `order`, and emit a `reject` event. Optionally reassign `--to`, change `--effort`, or set a `--model` override.
 
-#### `orch requeue ID [--to AGENT] [--effort low|medium|high] [--model M] [--from AGENT]`
-Return a task to `queued` (for example after `blocked`, `failed`, or worker shutdown). Optionally update `--to`, `--effort`, or `--model`.
+#### `orch requeue ID [--to AGENT] [--effort low|medium|high] [--model M] [--if-status STATUS] [--from AGENT]`
+Return a task to `queued` (for example after `blocked`, `failed`, or worker shutdown) and clear any saved `order`. Optionally update `--to`, `--effort`, or `--model`.
 
-#### `orch cancel ID [--reason TEXT] [--from AGENT]`
+#### `orch cancel ID [--reason TEXT] [--if-status STATUS] [--from AGENT]`
 Mark a task `cancelled`. If the task is `running`, the worker checks status every 5 seconds, kills the running subprocess tree, and returns to idle polling without submitting.
+
+`--if-status STATUS` on `approve`, `reject`, `requeue` and `cancel` changes nothing unless the task still has that status.
 
 #### `orch rm ID [--force]`
 Move a task JSON and its logs from `state/` to `state/trash/`.
@@ -144,7 +165,7 @@ List tasks currently stored in `state/trash/`.
 ### Messaging and heartbeats
 
 #### `orch msg --to AGENT [--task ID] [--from AGENT] [TEXT...]`
-Send a message to `architect` (`claude`), `codex`, `gemini`, `sonnet`, `user`, or `all`. Reads stdin if `TEXT` is omitted. Writes to `state/inbox/<agent>.jsonl` and `state/events.jsonl`.
+Send a message to any registered agent, `architect` (`claude`), `user`, or `all`. Reads stdin if `TEXT` is omitted. Writes to `state/inbox/<agent>.jsonl` and `state/events.jsonl`. Passing `--to` for a disabled agent prints a warning to stderr.
 
 #### `orch inbox AGENT [--peek]`
 Print queued messages for `AGENT` and clear its inbox file. Pass `--peek` to read without clearing.
@@ -153,7 +174,75 @@ Print queued messages for `AGENT` and clear its inbox file. Pass `--peek` to rea
 Update `state/agents/<agent>.json`. When `--announce` is set with `--note`, also appends a `status` event to `events.jsonl`.
 
 #### `orch nudge AGENT TEXT...`
-Send literal keystrokes followed by `Enter` to the interactive `tmux` pane whose `@orch_role` matches `AGENT`.
+Deliver text to an interactive agent:
+- If a live team lock in `state/team.json` has an `owner` other than `tmux` (such as `headless` or `app`), `orch nudge` skips `tmux`, writes a `nudge` event to `state/events.jsonl`, and prints `nudged`. An external frontend can watch `state/events.jsonl` for `type == "nudge"`.
+- Otherwise, sends literal keystrokes followed by `Enter` to the `tmux` pane whose `@orch_id` matches `ORCH_SESSION` (default `nova-orch`) and `@orch_role` matches `AGENT`, writes the `nudge` event, and prints `nudged <agent>` (exits `1` if no matching pane is found).
+
+### Team ownership
+
+#### `orch team [--json]`
+Show the active frontend lock from `state/team.json`.
+- Prints `no team` when no record exists, or `<owner> <run> pid <pid> (live|stale)`.
+- `--json`: prints `{"live": bool, "owner": ..., "run": ..., "pid": ..., "started": ...}` with `null` values when free.
+- A record is `live` if `started` is less than 30 seconds ago, or if `pid` still exists (`os.kill(pid, 0)` succeeds or raises `PermissionError`); otherwise it is `stale`.
+
+#### `orch team acquire --owner OWNER --run RUN --pid PID [--force]`
+Acquire the team lock in `state/team.json` and append a `team` event. Refused (exit `1`) when `ORCH_AGENT` is a worker lane.
+- `--owner`: `tmux`, `app`, or `headless` (required).
+- `--run`: run ID matching `[A-Za-z0-9._-]{1,64}` (required).
+- `--pid`: positive integer PID up to `2^31 - 1` (required).
+- `--force`: take over the lock even if held by another live run.
+- Succeeds when the lock is free, stale, or already held by the same `run` (updates `owner` and `pid`, keeping `started`). Exits `6` with `orch: team held by <owner> run <run>` on stderr if held by another live run without `--force`.
+
+#### `orch team release --run RUN`
+Remove `state/team.json` and append a `team` event if the stored `run` matches `RUN`. Exits `0` with no change if the record is missing or belongs to another run. Refused (exit `1`) when `ORCH_AGENT` is a worker lane.
+
+### Agents and runtime settings
+
+See [Configuration](configuration.md) for full details, precedence rules, and what applies immediately versus after `nova-agents restart`. Note that commands that mutate agent registration or `orch config` are refused when `ORCH_AGENT` is a worker lane.
+
+#### `orch agent [--json]`
+List all registered agents (built-in lanes followed by added agents in insertion order). With `--json`, prints an array of `{"id", "type", "role", "enabled", "builtin", "command", "bin"}` where `command` is the resolved command template and `bin` is its first token.
+
+#### `orch agent show ID [--json]`
+Show the resolved configuration for one registered agent.
+
+#### `orch agent add ID --type TYPE [options]`
+Register a new worker agent in `$ORCH_HOME/settings.json` (up to 8 total agents, including the 3 built-in lanes).
+- `ID`: 1 to 16 characters matching `[a-z][a-z0-9_-]{0,15}`, and not reserved (`architect`, `claude`, `user`, `any`, `all`, `codex`, `gemini`, `sonnet`).
+- `--type TYPE`: `claude | codex | gemini | ollama | lmstudio | custom`.
+- `--model MODEL`: sets the initial model for all three task efforts (`low`, `medium`, `high`). Required for `ollama`, `lmstudio`, and `custom` commands containing `{model}`.
+- `--effort E`: sets the initial run effort (`none | low | medium | high | xhigh | max`) across all three task efforts.
+- `--command COMMAND`: required for `custom` (single line, 1-500 characters, no control characters). Runs directly with your user permissions and no sandbox.
+- `--role ROLE`: short label shown on agent cards and prompts (default `builder`).
+- `--disabled`: register the agent in the `off` state instead of enabled.
+
+#### `orch agent set ID [--type TYPE] [--command COMMAND] [--role ROLE]`
+Update an added agent's type, command, or role. Refused for built-in lanes (`codex`, `gemini`, `sonnet`).
+
+#### `orch agent enable ID` / `orch agent disable ID`
+Switch any registered agent (built-in or added) on or off in `$ORCH_HOME/settings.json`. Disabling stops future claims without interrupting a running task; enabling an agent that has no live worker pane requires `nova-agents restart` to open its pane.
+
+#### `orch agent rm ID`
+Remove an added agent and its `lanes.<ID>` overrides from `$ORCH_HOME/settings.json`. Refused for built-in lanes or while any `queued`, `blocked`, or `running` task is assigned to `ID`.
+
+#### `orch agent test ID [--json]`
+Verify that an agent is ready without running the agent itself (exits `1` if any check fails):
+- `binary`: confirms the command's first word (`bin`) exists on `PATH`.
+- `server` and `model.<effort>` (for `ollama` and `lmstudio`): sends an HTTP GET (2-second timeout) to `$OLLAMA_HOST/api/tags` (default `http://localhost:11434`) or `$LMSTUDIO_HOST/v1/models` (default `http://localhost:1234`) and checks that each configured effort model is present on the server.
+
+#### `orch config [--json]`
+Show all dashboard and worker settings with their effective values and sources (`settings` or `config`).
+
+#### `orch config KEY [VALUE] [--json]`
+Show one key, or save `VALUE` into `$ORCH_HOME/settings.json`:
+- `dashboard.motion`: `on` | `off` (default from `ORCH_DASH_MOTION`, fallback `on`).
+- `dashboard.agents`: `cards` | `table` (default `cards`).
+- `worker.poll`: `1`-`60` seconds (default from `ORCH_POLL`, fallback `4`).
+- `worker.timeout_min`: `0`-`1440` minutes, `0` disables timeout (default from `ORCH_TASK_TIMEOUT_MIN`, fallback `45`).
+
+#### `orch config KEY --reset`
+Remove the override for `KEY` from `$ORCH_HOME/settings.json` so it reverts to `config.sh` / environment defaults.
 
 ### Architect and lane model settings
 
@@ -169,10 +258,60 @@ Save architect provider, model, and effort to `$ORCH_HOME/settings.json`. Takes 
 Remove saved architect overrides from `$ORCH_HOME/settings.json` and revert to `config.sh`.
 
 #### `orch model [--json]`
-Display the effective model, run effort, and source (`config` or `settings`) for every worker lane and task effort (`low`, `medium`, `high`).
+Display the effective model, run effort, and source (`config` or `settings`) for every registered agent lane and task effort (`low`, `medium`, `high`).
 
 #### `orch model LANE EFFORT [MODEL] [--effort E]`
-Save a model and/or run effort for `LANE` (`codex`, `gemini`, `sonnet`) at task tier `EFFORT` (`low`, `medium`, `high`) in `$ORCH_HOME/settings.json`. Applies to the next claimed task.
+Save a model and/or run effort for any registered `LANE` (built-in or added) at task tier `EFFORT` (`low`, `medium`, `high`) in `$ORCH_HOME/settings.json`. Applies to the next claimed task.
 
 #### `orch model LANE EFFORT --reset`
-Clear the `$ORCH_HOME/settings.json` override for that lane and effort tier so it falls back to `config.sh`.
+Clear the `$ORCH_HOME/settings.json` override for that lane and effort tier so it falls back to `config.sh` (or unset for `ollama`, `lmstudio`, and `custom`).
+
+## Headless team (`bin/team`)
+
+`bin/team` is a foreground Python supervisor that runs enabled `bin/worker` processes directly without `tmux`.
+
+#### `bin/team run [--owner app|headless] [--run ID] [--stdin-guard] [--skip-claude]`
+- `--owner`: lock owner recorded in `state/team.json` (`app` or `headless`, default `headless`).
+- `--run ID`: run identifier (default: generated UUID hex).
+- `--stdin-guard`: stop cleanly when stdin reaches EOF.
+- `--skip-claude`: never start a worker for an agent whose type is `claude` or whose command contains the program `claude`, including agents enabled or changed while the team is running (`any` tasks go to the other enabled workers).
+- Acquires the team lock with its own PID (exits `6` if another live run holds it). If a stale previous run existed in `state/team.json`, terminates any leftover worker process groups from that run before spawning new ones.
+- Starts `bin/worker <id> <run>` in its own session (`start_new_session=True`) for each enabled agent from `orch agent --json`.
+- Polls every second: reloads agents when `settings.json` or `config.sh` changes, starts newly enabled workers, and restarts exited workers with exponential backoff (`1` s, `2` s, `4` s, ... up to `30` s; resets to `1` s after `60` s of running). Disabling an agent does not stop its worker from `bin/team` (the worker detects `settings.json` changes itself).
+- Writes one flushed JSON line per event to stdout (`{"ts", "type", "run", ...}`) with types `started`, `worker_started` (`agent`, `pid`), `worker_output` (`agent`, `text`), `worker_exited` (`agent`, `code`), `stopping`, and `stopped`. Errors go to stderr.
+- Exit behavior:
+  - `SIGTERM`, `SIGINT`, `SIGHUP`, closed stdout pipe, or stdin EOF (with `--stdin-guard`): sends `SIGTERM` to its workers, waits up to `10` s so active tasks can requeue, sends `SIGKILL` to remaining worker process groups, releases the team lock, emits `stopped`, and exits `0`.
+  - Lock lost (another run took `state/team.json` with `--force`): stops its workers without releasing `state/team.json`, emits `stopped`, and exits `7`.
+  - Exits `1` after 10 consecutive read failures or an unexpected supervisor error.
+
+## Dashboard keys
+
+Overview and kanban board keys (press `?` inside the dashboard for the full list):
+
+| Keys | Action |
+|---|---|
+| `1`-`5` | Switch overview groups (`QUEUED`, `RUNNING`, `REVIEW`, `ISSUES`, `HISTORY`) |
+| `↑↓` / `j` `k` | Select a task |
+| `←→` / `h` `l` / `Tab` | Switch group (or kanban column) |
+| `0` | Follow the busiest group automatically |
+| `Enter` / `Esc` | Open task detail, press `Enter` again for live log / go back |
+| `b` / `c` | Toggle kanban board / toggle agent cards vs table |
+| `f` / `m` | Toggle feed filter (all events vs messages) / toggle motion on or off |
+| `n` / `e` | New task / edit selected task |
+| `+` / `-` | Raise or lower selected task effort |
+| `a` / `R` / `r` | Approve / reject with a note / requeue |
+| `x` / `D` / `u` | Cancel task / remove to trash / undo last remove |
+| `M` / `S` / `s` | Models screen / settings screen / stats screen |
+| `?` / `q` | Help screen / quit |
+
+Settings screen (`S`) keys:
+
+| Keys | Action |
+|---|---|
+| `↑↓` / `j` `k` | Select an agent or option |
+| `Space` | Enable or disable an agent, or toggle `motion` / `agents view` |
+| `Enter` | Edit selected agent, models, `poll`, or `timeout`, or toggle `motion` / `agents view` |
+| `A` | Open the add-agent form |
+| `t` | Run `orch agent test` for the selected agent |
+| `D` | Remove an added agent (with confirmation) |
+| `r` / `Esc` | Reload settings / return to the previous view |

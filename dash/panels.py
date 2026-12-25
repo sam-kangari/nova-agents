@@ -1,5 +1,7 @@
 """Panels shared by the overview and the board: feed, detail, footer."""
+import curses
 import time
+import zlib
 
 from . import data, ui
 
@@ -9,7 +11,16 @@ EVENT_STYLE = {"msg": "title", "fail": "err", "block": "err", "reject": "warn", 
 
 
 def who(name):
-    return name if name in AGENTS_STYLE else "user"
+    """The colour of a name. Added agents keep the same colour from run to run."""
+    if name in AGENTS_STYLE:
+        return name
+    if name == "any" or not data.AGENT_ID.match(name):
+        return "user"
+    return "agent%d" % (zlib.crc32(name.encode()) % len(ui.AGENT_PALETTE))
+
+
+def flash_style(app, style):
+    return app.canvas.theme.attr(style) | curses.A_REVERSE | curses.A_BOLD
 
 
 def effort_style(effort):
@@ -60,7 +71,7 @@ def detail_lines(app, task, inner):
         meta.append("files " + ", ".join(task["files"]))
     if task["accept"]:
         meta.append("accept " + task["accept"])
-    meta.append(data.reason(task, app.by_id, app.agents, app.now))
+    meta.append(data.reason(task, app.by_id, app.agents, app.now, app.registry))
     for item in meta:
         rows += [(line, "dim") for line in ui.wrap(item, inner)]
     for label, key, style in (("result:", "result", "ok"), ("task:", "body", "title")):

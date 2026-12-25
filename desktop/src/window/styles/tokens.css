@@ -1,0 +1,102 @@
+/* Design tokens. Every colour, space and type size in the window comes from here. */
+:root {
+  color-scheme: light dark;
+
+  --bg: light-dark(#eef0f4, #14161b);
+  --rail: light-dark(#e3e6ee, #0f1115);
+  --surface: light-dark(#ffffff, #1c1f26);
+  --surface-2: light-dark(#f5f6f9, #23272f);
+  --line: light-dark(#d5d9e3, #343a47);
+  --line-strong: light-dark(#7f879a, #737b8f);
+
+  --text: light-dark(#1a2030, #eceef4);
+  --text-2: light-dark(#474f63, #b4bac9);
+
+  --accent: light-dark(#3244b4, #9db0ff);
+  --accent-hover: light-dark(#26358f, #b7c5ff);
+  --accent-soft: light-dark(#e3e7fb, #262d52);
+  --on-accent: light-dark(#ffffff, #10163a);
+
+  --turn: light-dark(#744600, #ffd27a);
+  --turn-soft: light-dark(#ffeec4, #38290b);
+  --turn-line: light-dark(#c98f22, #96731f);
+
+  --danger: light-dark(#a3211a, #ffa49c);
+  --danger-soft: light-dark(#fde6e4, #43201e);
+  --on-danger: light-dark(#ffffff, #3a0906);
+  --ok: light-dark(#12593a, #83d8a8);
+  --ok-soft: light-dark(#ddf2e6, #14362a);
+  --run: light-dark(#0b537f, #8acbf7);
+  --run-soft: light-dark(#dcedf9, #112f45);
+
+  --agent-codex: light-dark(#0a636b, #5fd0d8);
+  --agent-gemini: light-dark(#773590, #d79bea);
+  --agent-sonnet: light-dark(#a22f54, #ff9ab5);
+  --agent-local: light-dark(#515e18, #c3d46c);
+  --agent-any: light-dark(#535b6e, #b4bac9);
+  --agent-extra1: light-dark(#8a4a0b, #f2b277);
+  --agent-extra2: light-dark(#1b5c9e, #8fbdf7);
+  --agent-extra3: light-dark(#5546ab, #bdb1fa);
+  --agent-extra4: light-dark(#3f6650, #a6cfb5);
+  --on-agent: light-dark(#ffffff, #101216);
+
+  /* the terminal's sixteen colours, readable on --surface-2 */
+  --term-black: light-dark(#1a2030, #4a5160);
+  --term-red: light-dark(#a3211a, #ffa49c);
+  --term-green: light-dark(#12593a, #83d8a8);
+  --term-yellow: light-dark(#744600, #ffd27a);
+  --term-blue: light-dark(#2b47b0, #9db0ff);
+  --term-magenta: light-dark(#773590, #d79bea);
+  --term-cyan: light-dark(#0a636b, #5fd0d8);
+  --term-white: light-dark(#565e72, #d5d9e3);
+  --term-bright-black: light-dark(#646c80, #8f98ad);
+  --term-bright-red: light-dark(#b72f27, #ffbdb7);
+  --term-bright-green: light-dark(#176c47, #a5e8c1);
+  --term-bright-yellow: light-dark(#8a5500, #ffe0a3);
+  --term-bright-blue: light-dark(#3853c2, #bccaff);
+  --term-bright-magenta: light-dark(#8b41a6, #e7bdf4);
+  --term-bright-cyan: light-dark(#0b737c, #93e2e8);
+  --term-bright-white: light-dark(#2c3346, #ffffff);
+
+  --diff-add: light-dark(#e1f4e8, #13301f);
+  --diff-del: light-dark(#fce6e4, #3c1d1c);
+  --scrim: light-dark(rgb(23 28 42 / 0.34), rgb(0 0 0 / 0.55));
+  --shadow: light-dark(0 12px 36px rgb(23 28 42 / 0.2), 0 12px 36px rgb(0 0 0 / 0.55));
+  --shadow-small: light-dark(0 1px 2px rgb(23 28 42 / 0.1), 0 1px 2px rgb(0 0 0 / 0.4));
+
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-xs: 11px;
+  --fs-s: 12px;
+  --fs-m: 13px;
+  --fs-l: 15px;
+  --fs-xl: 19px;
+  --fs-xxl: 28px;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+
+  --r1: 6px;
+  --r2: 10px;
+  --r3: 14px;
+
+  --rail-w: 208px;
+  --side-w: 384px;
+  --drawer-w: 680px;
+  --fast: 140ms;
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+@media (max-width: 1180px) {
+  :root {
+    --rail-w: 92px;
+    --side-w: 320px;
+    --drawer-w: 620px;
+  }
+}

@@ -19,7 +19,7 @@
 #   ├──────────────────────┴───────┴───────┴──────┤
 #   │  shell (orch commands, git, tests)          │
 #   └─────────────────────────────────────────────┘
-# Worker panes follow ORCH_WORKERS in config.sh.
+# Worker panes follow enabled agents from `orch agent` (ORCH_WORKERS by default).
 
 set -u
 # Resolve symlinks fully (macOS readlink has no -f).
@@ -37,6 +37,26 @@ source "$HERE/config.sh"
 S="$ORCH_SESSION"
 ROOT="$ORCH_PROJECT_ROOT"
 ORCH="$HERE/bin/orch"
+
+# Refuse other frontends before inspecting panes or signalling any workers.
+read_team() {
+  local info
+  info="$("$ORCH" team --json)" || return $?
+  eval "$(printf '%s' "$info" | python3 -I -c '
+import json, shlex, sys
+d = json.load(sys.stdin)
+for key in ("owner", "run", "live"):
+    print("TEAM_%s=%s" % (key.upper(), shlex.quote(str(d.get(key) or ""))))
+')"
+}
+
+check_frontend() {
+  read_team || return $?
+  if [ "$TEAM_LIVE" = True ] && [ "$TEAM_OWNER" != tmux ]; then
+    echo "team held by $TEAM_OWNER run $TEAM_RUN; use that frontend to stop it" >&2
+    return 6
+  fi
+}
 
 # --- finding and closing a running team --------------------------------------
 # Every window we open carries @orch_id (which team), @orch_run (which launch),
@@ -71,16 +91,49 @@ kill_windows() {
   for w in $1; do tmux kill-window -t "$w" 2>/dev/null; done
 }
 
+# worker_pattern [run]: ERE matching this install's registered worker ids only.
+worker_pattern() {
+  "$ORCH" agent --json 2>/dev/null | python3 -I -c '
+import json, re, sys
+here, run_id = sys.argv[1], sys.argv[2]
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    rows = []
+ids = []
+if isinstance(rows, list):
+    for row in rows:
+        if isinstance(row, dict):
+            aid = row.get("id")
+            if isinstance(aid, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,15}", aid) and aid not in ids:
+                ids.append(aid)
+if not ids:
+    ids = ["codex", "gemini", "sonnet"]
+def esc_ere(s):
+    return re.sub(r"([\\.^$*+?()\[\]{}|])", r"\\\1", s)
+pat = "%s/bin/worker (%s)" % (esc_ere(here), "|".join(ids))
+if run_id:
+    pat += " %s( |$)" % esc_ere(run_id)
+else:
+    pat += "( |$)"
+print(pat)
+' "$HERE" "${1:-}"
+}
+
 # stop_workers [run]: workers put a half-done task back in the queue on TERM.
 stop_workers() {
-  local pat="$HERE/bin/worker (codex|gemini|sonnet)${1:+ $1}" i=0
+  local pat i=0
+  pat="$(worker_pattern "${1:-}")"
+  [ -n "$pat" ] || return 0
   pkill -TERM -f "$pat" 2>/dev/null || return 0
   while pgrep -f "$pat" >/dev/null 2>&1 && [ $i -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
 }
 
 # close_team [run]
 close_team() {
-  local wins
+  local wins release_run
+  check_frontend || return $?
+  release_run="${1:-$TEAM_RUN}"
   trap '' HUP
   stop_workers "${1:-}"
   wins="$(team_windows "${1:-}")"
@@ -88,6 +141,7 @@ close_team() {
   if [ -z "${1:-}" ] || [ -z "$(team_windows | grep -vxF "$wins")" ]; then
     "$ORCH" hb architect --status offline --note "closed" >/dev/null 2>&1
   fi
+  [ -z "$release_run" ] || "$ORCH" team release --run "$release_run" >/dev/null
   [ -n "${wins// /}" ] || return 1
   kill_windows "$wins"
 }
@@ -95,6 +149,8 @@ close_team() {
 # --- commands ----------------------------------------------------------------
 if [ "${1:-}" = "--close-run" ]; then
   close_team "${2:?run id}"
+  RC=$?
+  [ "$RC" -eq 6 ] && exit 6
   exit 0
 fi
 
@@ -147,6 +203,8 @@ case "$CMD" in
   help) sed -n '2,22p' "$HERE/start.sh"; exit 0 ;;
 esac
 
+check_frontend || exit $?
+
 if ! command -v tmux >/dev/null 2>&1; then
   echo "tmux not found. brew install tmux"; exit 1
 fi
@@ -183,7 +241,7 @@ MAIN="$(team_windows | tail -n 1)"
 if [ -n "$MAIN" ] && [ -z "$RESTART" ]; then
   RUNNING_ARCH="$(tmux show-window-options -t "$MAIN" -v @orch_architect 2>/dev/null || true)"
   if [ -z "$RUNNING_ARCH" ]; then
-    RUNNING_ARCH="$(python3 -c '
+    RUNNING_ARCH="$(python3 -I -c '
 import json, sys
 try:
     print(json.load(open(sys.argv[1])).get("provider") or "")
@@ -211,6 +269,20 @@ except Exception:
   exit 0
 fi
 
+# Release only the observed tmux run, then acquire without force so a racing
+# app launch cannot be overwritten between the ownership check and acquire.
+RUN="$(date +%s)-$$"
+check_frontend || exit $?
+if [ "$TEAM_OWNER" = tmux ]; then
+  "$ORCH" team release --run "$TEAM_RUN" >/dev/null || exit $?
+fi
+"$ORCH" team acquire --owner tmux --run "$RUN" --pid "$$" || exit $?
+LAUNCH_READY=""
+release_failed_launch() {
+  [ -n "$LAUNCH_READY" ] || "$ORCH" team release --run "$RUN" >/dev/null 2>&1
+}
+trap release_failed_launch EXIT
+
 # Anything older goes away once the new tabs exist. This may run inside one of
 # the old panes, so they are closed last.
 OLD="$(stale_windows) $(team_windows)"
@@ -224,7 +296,7 @@ if [ -z "$SESS" ]; then
 fi
 
 "$ORCH" init >/dev/null
-ARCH_PROVIDER="$("$ORCH" architect --json 2>/dev/null | python3 -c '
+ARCH_PROVIDER="$("$ORCH" architect --json 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     print(json.load(sys.stdin).get("provider") or "claude")
@@ -233,8 +305,7 @@ except Exception:
 ')"
 [ -n "$ARCH_PROVIDER" ] || ARCH_PROVIDER="${ORCH_ARCHITECT:-claude}"
 
-RUN="$(date +%s)-$$"
-ENV_LINE="export ORCH_HOME='$HERE' ORCH_SESSION='$S' ORCH_WORKERS='$ORCH_WORKERS' PATH='$HERE/bin':\$PATH"
+ENV_LINE="export ORCH_HOME='$HERE' ORCH_SESSION='$S' ORCH_WORKERS='$ORCH_WORKERS' ORCH_FRONTEND=tmux PATH='$HERE/bin':\$PATH"
 
 # --- build layout -----------------------------------------------------------
 OWN_SESSION=""
@@ -261,23 +332,72 @@ mark "$W" main "$ARCH_PROVIDER"
 
 P_SHELL=$(tmux split-window -d -v -l 18% -t "$P_ARCH" -c "$ROOT" -P -F '#{pane_id}')
 P_DASH=$(tmux split-window -d -h -l 50% -t "$P_ARCH" -c "$ROOT" -P -F '#{pane_id}')
-# One pane per worker under the dashboard, equal widths.
-set -- $ORCH_WORKERS
-N=$#
-WORKER_PANES=""
-LAST=""
-I=0
-for AG in "$@"; do
-  if [ -z "$LAST" ]; then
-    LAST=$(tmux split-window -d -v -l 45% -t "$P_DASH" -c "$ROOT" -P -F '#{pane_id}')
-  else
-    LEFT=$((N - I))   # panes still to place, this one included
+
+# One pane per enabled agent under the dashboard. More than 4: two rows.
+AGENT_IDS=()
+AGENT_ROLES=()
+while IFS='|' read -r aid arole; do
+  [ -n "$aid" ] || continue
+  AGENT_IDS+=("$aid")
+  AGENT_ROLES+=("${arole:-builder}")
+done <<EOF
+$("$ORCH" agent --json 2>/dev/null | python3 -I -c '
+import json, re, sys
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if not isinstance(rows, list):
+    sys.exit(0)
+for row in rows:
+    if not isinstance(row, dict) or not row.get("enabled"):
+        continue
+    aid = row.get("id")
+    role = str(row.get("role") or "builder").replace("\r", " ").replace("\n", " ").replace("|", " ")
+    if isinstance(aid, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,15}", aid):
+        print("%s|%s" % (aid, role))
+')
+EOF
+
+N=${#AGENT_IDS[@]}
+AGENT_PANES=()
+if [ "$N" -gt 0 ] && [ "$N" -le 4 ]; then
+  LAST=""
+  I=0
+  while [ "$I" -lt "$N" ]; do
+    if [ -z "$LAST" ]; then
+      LAST=$(tmux split-window -d -v -l 45% -t "$P_DASH" -c "$ROOT" -P -F '#{pane_id}')
+    else
+      LEFT=$((N - I))   # panes still to place, this one included
+      LAST=$(tmux split-window -d -h -l $((LEFT * 100 / (LEFT + 1)))% -t "$LAST" -c "$ROOT" -P -F '#{pane_id}')
+    fi
+    AGENT_PANES+=("$LAST")
+    I=$((I + 1))
+  done
+elif [ "$N" -gt 4 ]; then
+  ROW1=$(( (N + 1) / 2 ))
+  ROW2=$(( N - ROW1 ))
+  R1_FIRST=$(tmux split-window -d -v -l 54% -t "$P_DASH" -c "$ROOT" -P -F '#{pane_id}')
+  R2_FIRST=$(tmux split-window -d -v -l 50% -t "$R1_FIRST" -c "$ROOT" -P -F '#{pane_id}')
+  LAST="$R1_FIRST"
+  AGENT_PANES+=("$LAST")
+  I=1
+  while [ "$I" -lt "$ROW1" ]; do
+    LEFT=$((ROW1 - I))
     LAST=$(tmux split-window -d -h -l $((LEFT * 100 / (LEFT + 1)))% -t "$LAST" -c "$ROOT" -P -F '#{pane_id}')
-  fi
-  WORKER_PANES="$WORKER_PANES $AG=$LAST"
-  I=$((I + 1))
-done
-set --
+    AGENT_PANES+=("$LAST")
+    I=$((I + 1))
+  done
+  LAST="$R2_FIRST"
+  AGENT_PANES+=("$LAST")
+  J=1
+  while [ "$J" -lt "$ROW2" ]; do
+    LEFT=$((ROW2 - J))
+    LAST=$(tmux split-window -d -h -l $((LEFT * 100 / (LEFT + 1)))% -t "$LAST" -c "$ROOT" -P -F '#{pane_id}')
+    AGENT_PANES+=("$LAST")
+    J=$((J + 1))
+  done
+fi
 
 # Roles let orch find a pane (agents rewrite pane titles).
 label() {
@@ -288,9 +408,12 @@ label() {
 ARCH_LABEL="$(echo "$ARCH_PROVIDER" | tr '[:lower:]' '[:upper:]') - architect"
 label "$P_ARCH"   architect "$ARCH_LABEL"
 label "$P_DASH"   dashboard "DASHBOARD"
-for WP in $WORKER_PANES; do
-  AG="${WP%%=*}"
-  label "${WP#*=}" "$AG" "$(echo "$AG" | tr '[:lower:]' '[:upper:]') - builder"
+I=0
+while [ "$I" -lt "$N" ]; do
+  AG="${AGENT_IDS[$I]}"
+  AG_ROLE="${AGENT_ROLES[$I]}"
+  label "${AGENT_PANES[$I]}" "$AG" "$(echo "$AG" | tr '[:lower:]' '[:upper:]') - $AG_ROLE"
+  I=$((I + 1))
 done
 label "$P_SHELL"  shell     "SHELL"
 
@@ -312,8 +435,10 @@ fi
 
 # --- start programs ----------------------------------------------------------
 tmux send-keys -t "$P_DASH"   "$ENV_LINE; clear; python3 '$HERE/dashboard.py'" Enter
-for WP in $WORKER_PANES; do
-  tmux send-keys -t "${WP#*=}" "$ENV_LINE; '$HERE/bin/worker' ${WP%%=*} $RUN" Enter
+I=0
+while [ "$I" -lt "$N" ]; do
+  tmux send-keys -t "${AGENT_PANES[$I]}" "$ENV_LINE; '$HERE/bin/worker' ${AGENT_IDS[$I]} $RUN" Enter
+  I=$((I + 1))
 done
 tmux send-keys -t "$P_SHELL"  "$ENV_LINE ORCH_AGENT=user; clear; orch status --tips" Enter
 
@@ -324,6 +449,7 @@ if [ -n "$GOAL" ]; then
   ARCH_LINE="$ARCH_LINE '$QGOAL'"
 fi
 tmux send-keys -t "$P_ARCH" "$ARCH_LINE" Enter
+LAUNCH_READY=1
 
 tmux select-pane -t "$P_ARCH"
 if [ -n "${TMUX:-}" ]; then

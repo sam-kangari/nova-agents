@@ -50,20 +50,20 @@ python3 -m unittest tests.test_orch
 
 ## How to add a worker lane
 
-To add a new worker lane (for example, `myagent`):
+To register a local, custom, or extra worker agent for your own project without modifying code, use `orch agent add` (or press `A` on the dashboard `S` settings screen). See [docs/configuration.md](docs/configuration.md).
+
+To add a new **built-in** lane to the repository itself (for example, `myagent`):
 
 1. **Configure defaults in `config.sh`**:
    - Add `MYAGENT_MODEL_LOW`, `MYAGENT_MODEL_MEDIUM`, `MYAGENT_MODEL_HIGH`, `MYAGENT_EFFORT_MAP`, and `MYAGENT_CMD` (keeping `{model}` and `{effort}` placeholders if the CLI supports them).
    - Add the lane to `ORCH_WORKERS` if it should start by default, or leave it optional.
 2. **Add a worker prompt in `prompts/myagent.md`**:
-   - Describe the lane's focus, rules, and the required `## RESULT` output format.
-3. **Wire the lane in `bin/worker`**:
-   - Add `myagent` to the allowed agent argument check and map its `CMD_STR`, color, model tier variables, and `EFFORT_MAP`.
-4. **Register the lane in `bin/orch` and `start.sh`**:
-   - Ensure `bin/orch` recognizes the lane in `WORKERS` / `KNOWN_AGENTS` and `settings.json` validation.
-   - Update `stop_workers` in `start.sh` so `nova-agents kill` and `nova-agents restart` stop the new worker cleanly.
-   - If the dashboard uses per-lane color maps (`dashboard.py` / `dash/`), add styling for the new lane.
-5. **Update the architect playbook**:
+   - Describe the lane's focus, rules, and the required `## RESULT` output format (otherwise `bin/worker` falls back to `prompts/worker.md`).
+3. **Register the built-in lane in `bin/orch` and `dash/`**:
+   - Add the lane to `BUILTINS`, `AGENT_TYPES`, `COMMAND_DEFAULTS`, and `config_defaults()` in `bin/orch`.
+   - Update `BUILTINS` in `dash/data.py`, and add a style entry in `dash/panels.py` (`AGENTS_STYLE`) and `dash/ui.py` (`Theme`).
+   - Note that `bin/worker`, `start.sh`, and `install.sh` read registered agents dynamically from `orch agent --json` / `orch agent show`.
+4. **Update the architect playbook**:
    - Document when the lead agent should dispatch tasks to `myagent` in `claude/skills/orchestrator/SKILL.md`, then re-run `bash install.sh` to refresh `.claude/skills/orchestrator/SKILL.md`.
-6. **Add tests**:
+5. **Add tests**:
    - Add test coverage in `tests/` using a fake executable on `PATH` and verify `bash -n` and `tests/test_*.py` pass.

@@ -41,11 +41,14 @@ SONNET_MODEL_HIGH="${SONNET_MODEL_HIGH:-$SONNET_MODEL}"
 SONNET_EFFORT_MAP="${SONNET_EFFORT_MAP:-}"
 
 # ---- Worker commands -------------------------------------------------------
-# Headless commands used by bin/worker. The prompt is passed as the LAST argument.
+# Headless commands used by bin/worker. The prompt is passed as the LAST argument
+# unless {prompt_file} appears in the command.
 # {model} and {effort} are substituted from the claimed task's model and run_effort.
 [ -n "${CODEX_CMD:-}" ] || CODEX_CMD="codex exec --sandbox workspace-write -c approval_policy=never --skip-git-repo-check -m {model} -c model_reasoning_effort={effort}"
 [ -n "${GEMINI_CMD:-}" ] || GEMINI_CMD="agy --no-server --sandbox --mode auto --model {model}-{effort} -p"
 [ -n "${SONNET_CMD:-}" ] || SONNET_CMD="claude -p --model {model} --effort {effort} --permission-mode bypassPermissions"
+[ -n "${OLLAMA_CMD:-}" ] || OLLAMA_CMD="codex exec --oss --local-provider ollama --sandbox workspace-write -c approval_policy=never --skip-git-repo-check -m {model}"
+[ -n "${LMSTUDIO_CMD:-}" ] || LMSTUDIO_CMD="codex exec --oss --local-provider lmstudio --sandbox workspace-write -c approval_policy=never --skip-git-repo-check -m {model}"
 
 # Which workers get a pane, left to right. Drop one to run without it,
 # e.g. ORCH_WORKERS="codex gemini".

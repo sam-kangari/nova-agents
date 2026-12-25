@@ -2,10 +2,14 @@
 """
 Nova Agents dashboard: a terminal view of the agent board that you can act from.
 
-The overview shows progress, task groups, agents, throughput, tasks with the reason
-they are where they are, the event feed and the selected task. Press b for the
-kanban board and ? for all keys. State is read directly; every change goes through
-bin/orch. Set ORCH_DASH_MOTION=0 to start without animation.
+The overview shows progress, task groups, a card for each agent, throughput, tasks
+with the reason they are where they are, the event feed and the selected task. Press
+c to swap the cards for a table, b for the kanban board, S for the settings (agents,
+motion, worker options) and ? for all keys. State is read directly; every change goes
+through bin/orch.
+
+Motion and the agent view start from settings.json ("dashboard"). Without a saved
+value, ORCH_DASH_MOTION=0 starts without animation.
 
 Stdlib only (curses). Run: python3 dashboard.py
 """

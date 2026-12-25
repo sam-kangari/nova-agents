@@ -11,12 +11,16 @@ Stdlib only. Works on macOS system python3.
 import argparse
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+import unicodedata
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -27,6 +31,7 @@ AGENTS = STATE / "agents"
 LOGS = STATE / "logs"
 INBOX = STATE / "inbox"
 EVENTS = STATE / "events.jsonl"
+TEAM = STATE / "team.json"
 LOCK = STATE / ".lock"
 COUNTER = STATE / ".counter"
 TRASH = STATE / "trash"
@@ -57,16 +62,35 @@ def normalize_record(value):
     return value
 
 
-WORKERS = list(dict.fromkeys(normalize_agent(a) for a in
-                            (os.environ.get("ORCH_WORKERS") or "codex gemini sonnet").split()))
-KNOWN_AGENTS = list(dict.fromkeys(["architect"] + WORKERS))
-LANES = ("codex", "gemini", "sonnet")
+BUILTINS = {"codex": "codex", "gemini": "gemini", "sonnet": "claude"}
+AGENT_TYPES = ("claude", "codex", "gemini", "ollama", "lmstudio", "custom")
+RESERVED_AGENTS = {"architect", "claude", "user", "any", "all"} | set(BUILTINS)
+COMMAND_DEFAULTS = {
+    "codex": "codex exec --sandbox workspace-write -c approval_policy=never --skip-git-repo-check -m {model} -c model_reasoning_effort={effort}",
+    "gemini": "agy --no-server --sandbox --mode auto --model {model}-{effort} -p",
+    "claude": "claude -p --model {model} --effort {effort} --permission-mode bypassPermissions",
+    "ollama": "codex exec --oss --local-provider ollama --sandbox workspace-write -c approval_policy=never --skip-git-repo-check -m {model}",
+    "lmstudio": "codex exec --oss --local-provider lmstudio --sandbox workspace-write -c approval_policy=never --skip-git-repo-check -m {model}",
+}
 PROVIDERS = ("claude", "codex", "gemini")
 RUN_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 EFFORTS = ("low", "medium", "high")
 OPEN = ("queued", "running", "review", "blocked")
 FINISHED = ("done", "failed", "cancelled")
 STATUSES = OPEN + FINISHED
+MIN_ORDER_GAP = 1e-5
+ORDER_STEP = 1000.0
+
+
+def task_order(t):
+    value = t.get("order")
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return value
+    return t.get("created", 0)
+
+
+def queue_key(t):
+    return (t.get("priority", 2), task_order(t), t["id"])
 
 
 def now():
@@ -95,7 +119,7 @@ def read_json(p, default=None):
     try:
         with open(p) as fh:
             return json.load(fh)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeError):
         return default
 
 
@@ -214,8 +238,10 @@ def config_defaults():
     global _DEFAULTS
     if _DEFAULTS is not None:
         return _DEFAULTS
-    keys = ["ORCH_ARCHITECT"]
-    for lane in LANES:
+    keys = ["ORCH_PROJECT_ROOT", "ORCH_ARCHITECT", "ORCH_WORKERS", "ORCH_DASH_MOTION", "ORCH_POLL",
+            "ORCH_TASK_TIMEOUT_MIN", "CODEX_CMD", "GEMINI_CMD", "SONNET_CMD",
+            "OLLAMA_CMD", "LMSTUDIO_CMD"]
+    for lane in BUILTINS:
         keys.extend(lane.upper() + "_MODEL_" + e.upper() for e in EFFORTS)
         keys.append(lane.upper() + "_EFFORT_MAP")
     values = {}
@@ -236,40 +262,349 @@ def config_defaults():
     return values
 
 
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
 def settings():
-    return read_json(SETTINGS, {}) or {}
+    return mapping(read_json(SETTINGS, {}))
+
+
+def model_value(value):
+    return (isinstance(value, str) and
+            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}", value) is not None)
+
+
+def single_line(value, limit=None):
+    return (isinstance(value, str) and bool(value.strip()) and
+            (limit is None or len(value) <= limit) and
+            not any(unicodedata.category(c).startswith("C") or c in "\u2028\u2029" for c in value))
+
+
+def agent_id(value):
+    return (isinstance(value, str) and
+            re.fullmatch(r"[a-z][a-z0-9_-]{0,15}", value) is not None and
+            value not in RESERVED_AGENTS)
+
+
+def agent_registry(data=None):
+    data = settings() if data is None else data
+    defaults = config_defaults()
+    enabled = (defaults.get("ORCH_WORKERS") or "codex gemini sonnet").split()
+    entries = mapping(data.get("agents"))
+    result = {}
+    for name, kind in list(BUILTINS.items()) + [
+            (name, entry.get("type")) for name, entry in entries.items()
+            if agent_id(name) and isinstance(entry, dict)]:
+        builtin = name in BUILTINS
+        entry = mapping(entries.get(name))
+        if not builtin:
+            if len(result) >= 8 or kind not in AGENT_TYPES:
+                continue
+            if ("enabled" in entry and not isinstance(entry["enabled"], bool) or
+                    "role" in entry and not single_line(entry["role"]) or
+                    entry.get("command") is not None and not single_line(entry["command"], 500)):
+                continue
+            if kind == "custom" and not single_line(entry.get("command"), 500):
+                continue
+        command_key = ("sonnet" if kind == "claude" else kind).upper() + "_CMD"
+        command = (entry.get("command") if kind == "custom" else
+                   defaults.get(command_key) or COMMAND_DEFAULTS[kind])
+        active = entry.get("enabled")
+        if not isinstance(active, bool):
+            active = name in enabled if builtin else True
+        result[name] = {"id": name, "type": kind, "role": "builder" if builtin else entry.get("role", "builder"),
+                        "enabled": active, "builtin": builtin, "command": command,
+                        "bin": command.split()[0] if command.split() else ""}
+    return result
+
+
+def known_agents():
+    return ["architect"] + list(agent_registry())
+
+
+def agent_color(name, registry):
+    if name == "architect":
+        return "35"
+    if name == "user":
+        return "33"
+    palette = ("32", "34", "38;5;208", "36", "38;5;141", "38;5;220", "38;5;117", "38;5;210")
+    return palette[list(registry).index(name)] if name in registry else "37"
 
 
 def architect_settings(data=None):
     data = settings() if data is None else data
-    choice = data.get("architect") or {}
+    choice = mapping(data.get("architect"))
     provider = choice.get("provider") or config_defaults().get("ORCH_ARCHITECT") or "claude"
     if provider not in PROVIDERS:
         provider = "claude"
-    return {"provider": provider, "model": choice.get("model"), "effort": choice.get("effort")}
+    return {"provider": provider, "model": choice.get("model") if model_value(choice.get("model")) else None,
+            "effort": choice.get("effort") if choice.get("effort") in RUN_EFFORTS else None}
 
 
 def lane_override(lane, effort, data=None):
     data = settings() if data is None else data
-    return ((data.get("lanes") or {}).get(lane) or {}).get(effort) or {}
+    cell = mapping(mapping(mapping(data.get("lanes")).get(lane)).get(effort))
+    result = {}
+    if model_value(cell.get("model")):
+        result["model"] = cell["model"]
+    if cell.get("effort") in RUN_EFFORTS:
+        result["effort"] = cell["effort"]
+    return result
 
 
 def model_settings(data=None):
     data = settings() if data is None else data
     defaults = config_defaults()
     result = {}
-    for lane in LANES:
+    for lane, agent in agent_registry(data).items():
+        base = "sonnet" if agent["type"] == "claude" else agent["type"]
         result[lane] = {}
         for effort in EFFORTS:
             cell = lane_override(lane, effort, data)
+            default_model = (defaults.get(base.upper() + "_MODEL_" + effort.upper()) or "default"
+                             if base in BUILTINS else None)
             result[lane][effort] = {
-                "model": cell.get("model") or defaults.get(
-                    lane.upper() + "_MODEL_" + effort.upper()) or "default",
+                "model": cell.get("model") or default_model,
                 "effort": cell.get("effort") or pick_model(
-                    defaults.get(lane.upper() + "_EFFORT_MAP"), effort) or effort,
-                "source": "settings" if cell.get("model") or cell.get("effort") else "config",
+                    defaults.get(base.upper() + "_EFFORT_MAP"), effort) or effort,
+                "source": "settings" if cell else "config",
             }
     return result
+
+
+def settings_section(data, key):
+    section = mapping(data.get(key))
+    data[key] = section
+    return section
+
+
+def require_settings_editor(data):
+    if me() in agent_registry(data):
+        die("workers cannot change agent registration or config settings")
+
+
+def require_agent(name, data):
+    agent = agent_registry(data).get(name)
+    if agent is None:
+        die("no such agent: " + name)
+    return agent
+
+
+def validate_agent_entry(entry, name, data):
+    kind = entry["type"]
+    if not single_line(entry.get("role", "builder")):
+        die("role must be nonempty text on one line")
+    command = entry.get("command")
+    if command is not None and not single_line(command, 500):
+        die("command must be a single line of 1-500 characters without control characters")
+    if kind == "custom" and command is None:
+        die("custom agents require --command")
+    if kind in ("ollama", "lmstudio") or kind == "custom" and "{model}" in command:
+        if any(not lane_override(name, effort, data).get("model") for effort in EFFORTS):
+            die("this agent requires a model for every effort; use --model on add or orch model before set")
+
+
+def print_agents(agents, as_json, one=False):
+    if as_json:
+        print(json.dumps(agents[0] if one else agents, indent=2))
+    else:
+        print("%-16s %-10s %-12s %-7s %s" % ("ID", "TYPE", "ROLE", "STATE", "COMMAND"))
+        for agent in agents:
+            print("%-16s %-10s %-12s %-7s %s" % (
+                agent["id"], agent["type"], agent["role"],
+                "on" if agent["enabled"] else "off", agent["command"]))
+
+
+def cmd_agent(a):
+    action = a.action
+    if action in (None, "show", "test"):
+        data = settings()
+        agents = ([require_agent(a.id, data)] if action else list(agent_registry(data).values()))
+        if action == "test":
+            test_agent(agents[0], data, a.json)
+        else:
+            print_agents(agents, a.json, one=action == "show")
+        return
+    with locked():
+        data = settings()
+        require_settings_editor(data)
+        registry = agent_registry(data)
+        entries = settings_section(data, "agents")
+        if action == "add":
+            if not agent_id(a.id):
+                die("invalid or reserved agent id: " + a.id)
+            if a.id in registry:
+                die("agent already exists: " + a.id)
+            if len(registry) >= 8:
+                die("at most 8 agents are allowed")
+            entry = {"type": a.type, "enabled": not a.disabled, "command": a.command,
+                     "role": a.role if a.role is not None else "builder"}
+            cells = settings_section(settings_section(data, "lanes"), a.id)
+            if a.type in ("ollama", "lmstudio") and not a.model:
+                die("--model is required for " + a.type)
+            if a.type == "custom" and a.command and "{model}" in a.command and not a.model:
+                die("--model is required when command contains {model}")
+            for effort in EFFORTS:
+                cell = settings_section(cells, effort)
+                if a.model is not None:
+                    cell["model"] = a.model
+                if a.effort is not None:
+                    cell["effort"] = a.effort
+            validate_agent_entry(entry, a.id, data)
+            entries[a.id] = entry
+        else:
+            agent = require_agent(a.id, data)
+            if action in ("set", "rm") and agent["builtin"]:
+                die("built-in agents cannot be changed or removed; use enable, disable, or model")
+            if action == "rm":
+                if any(t["to"] == a.id and t["status"] in ("queued", "blocked", "running") for t in all_tasks()):
+                    die("agent has queued, blocked, or running tasks")
+                entries.pop(a.id, None)
+                settings_section(data, "lanes").pop(a.id, None)
+            elif action in ("enable", "disable"):
+                settings_section(entries, a.id)["enabled"] = action == "enable"
+            else:
+                entry = dict(entries[a.id])
+                for key in ("type", "command", "role"):
+                    if getattr(a, key) is not None:
+                        entry[key] = getattr(a, key)
+                validate_agent_entry(entry, a.id, data)
+                entries[a.id] = entry
+        write_json(SETTINGS, data)
+    print("%s %s" % (a.id, {"add": "added", "set": "updated", "enable": "enabled",
+                            "disable": "disabled", "rm": "removed"}[action]))
+
+
+def test_agent(agent, data, as_json):
+    checks = []
+
+    def check(name, ok, text):
+        checks.append({"name": name, "ok": bool(ok), "text": text})
+
+    binary = agent["bin"]
+    found = shutil.which(binary) if binary else None
+    check("binary", found is not None, found or ("binary not found on PATH: " + binary))
+    kind = agent["type"]
+    if kind in ("ollama", "lmstudio"):
+        base = os.environ.get(kind.upper() + "_HOST") or (
+            "http://localhost:11434" if kind == "ollama" else "http://localhost:1234")
+        if "://" not in base:
+            base = "http://" + base
+        url = base.rstrip("/") + ("/api/tags" if kind == "ollama" else "/v1/models")
+        available, reached = set(), False
+        try:
+            with urllib.request.urlopen(url, timeout=2) as response:
+                payload = json.load(response)
+            rows = payload.get("models" if kind == "ollama" else "data") if isinstance(payload, dict) else None
+            if not isinstance(rows, list):
+                raise ValueError("invalid model list")
+            for row in rows:
+                if isinstance(row, dict):
+                    for key in (("name", "model") if kind == "ollama" else ("id",)):
+                        if isinstance(row.get(key), str):
+                            available.add(row[key])
+            reached = True
+            check("server", True, "connected: " + url)
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            check("server", False, "cannot read models: " + str(exc))
+        for effort, cell in model_settings(data)[agent["id"]].items():
+            model = cell["model"]
+            names = {model, model + ":latest"} if kind == "ollama" and model and ":" not in model else {model}
+            check("model." + effort, bool(names & available),
+                  "%s: %s%s" % (effort, model or "no model configured",
+                                "" if names & available or not model else
+                                " not found on the server" if reached else " not checked, no server"))
+    result = {"ok": all(item["ok"] for item in checks), "checks": checks}
+    if as_json:
+        print(json.dumps(result, indent=2))
+    else:
+        for item in checks:
+            print("%s %s: %s" % ("ok" if item["ok"] else "failed", item["name"], item["text"]))
+    if not result["ok"]:
+        sys.exit(1)
+
+
+CONFIG_KEYS = {
+    "dashboard.motion": ("ORCH_DASH_MOTION", True),
+    "dashboard.agents": (None, "cards"),
+    "worker.poll": ("ORCH_POLL", 4),
+    "worker.timeout_min": ("ORCH_TASK_TIMEOUT_MIN", 45),
+}
+
+
+def config_value(key, value, text=False):
+    if key == "dashboard.motion":
+        if isinstance(value, bool):
+            return value
+        if text and value in ("on", "off"):
+            return value == "on"
+    elif key == "dashboard.agents":
+        if value in ("cards", "table"):
+            return value
+    else:
+        if text and isinstance(value, str) and re.fullmatch(r"[0-9]+", value):
+            value = int(value)
+        minimum, maximum = (1, 60) if key == "worker.poll" else (0, 1440)
+        if type(value) is int and minimum <= value <= maximum:
+            return value
+    raise ValueError("invalid value for " + key)
+
+
+def config_settings(data=None):
+    data = settings() if data is None else data
+    defaults = config_defaults()
+    result = {}
+    for key, (env, fallback) in CONFIG_KEYS.items():
+        section, field = key.split(".")
+        try:
+            value = config_value(key, mapping(data.get(section)).get(field))
+            source = "settings"
+        except ValueError:
+            try:
+                default = defaults.get(env)
+                if key == "dashboard.motion" and default in ("0", "1"):
+                    default = default == "1"
+                value = config_value(key, default, text=True)
+            except ValueError:
+                value = fallback
+            source = "config"
+        result[key] = {"value": value, "source": source}
+    return result
+
+
+def cmd_config(a):
+    if a.key is None and (a.value is not None or a.reset):
+        die("choose a config key to change")
+    if a.reset and a.value is not None:
+        die("--reset cannot be combined with a value")
+    if a.key is not None and a.key not in CONFIG_KEYS:
+        die("unknown config key: " + a.key)
+    with locked():
+        data = settings()
+        if a.value is not None or a.reset:
+            require_settings_editor(data)
+            section, field = a.key.split(".")
+            if a.reset:
+                settings_section(data, section).pop(field, None)
+            else:
+                try:
+                    value = config_value(a.key, a.value, text=True)
+                except ValueError as exc:
+                    die(str(exc))
+                settings_section(data, section)[field] = value
+            write_json(SETTINGS, data)
+        result = config_settings(data)
+    if a.key is not None:
+        result = {a.key: result[a.key]}
+    if a.json:
+        print(json.dumps(result, indent=2))
+    else:
+        for key, cell in result.items():
+            value = cell["value"]
+            if isinstance(value, bool):
+                value = "on" if value else "off"
+            print("%s = %s (%s)" % (key, value, cell["source"]))
 
 
 def cmd_architect(a):
@@ -283,7 +618,7 @@ def cmd_architect(a):
             data.pop("architect", None)
         elif a.provider:
             old = architect_settings(data)
-            choice = dict(data.get("architect") or {}) if old["provider"] == a.provider else {}
+            choice = dict(mapping(data.get("architect"))) if old["provider"] == a.provider else {}
             choice["provider"] = a.provider
             if a.model is not None:
                 choice["model"] = a.model or None
@@ -314,11 +649,12 @@ def cmd_model(a):
     with locked():
         data = settings()
         if a.lane is not None:
+            require_agent(a.lane, data)
             if a.reset:
-                lane = (data.get("lanes") or {}).get(a.lane) or {}
+                lane = mapping(mapping(data.get("lanes")).get(a.lane))
                 lane.pop(a.task_effort, None)
             elif a.model is not None or a.effort is not None:
-                cell = data.setdefault("lanes", {}).setdefault(a.lane, {}).setdefault(a.task_effort, {})
+                cell = settings_section(settings_section(settings_section(data, "lanes"), a.lane), a.task_effort)
                 if a.model is not None:
                     cell["model"] = a.model
                 if a.effort is not None:
@@ -422,17 +758,23 @@ def cmd_trash(a):
         print("(trash is empty)")
 
 
-def read_records(path):
+def read_records(path, limit=None):
+    if limit == 0:
+        return []
     try:
         lines = path.read_text().splitlines()
     except FileNotFoundError:
         return []
     records = []
-    for line in lines:
+    for line in reversed(lines) if limit is not None else lines:
         try:
             records.append(normalize_record(json.loads(line)))
         except json.JSONDecodeError:
             continue
+        if len(records) == limit:
+            break
+    if limit is not None:
+        records.reverse()
     return records
 
 
@@ -448,7 +790,7 @@ def stats_data(tasks, events, timestamp):
             durations[name] = []
         return lanes[name]
 
-    for name in LANES:
+    for name in agent_registry():
         lane(name)
     per_hour = [0] * 24
     first_hour = int(timestamp // 3600) - 23
@@ -520,7 +862,7 @@ def read_agent(agent):
 
 
 def init_agents():
-    for ag in KNOWN_AGENTS:
+    for ag in known_agents():
         d = read_agent(ag)
         if not d:
             d = {"name": ag, "status": "offline", "task": None, "note": "",
@@ -536,6 +878,91 @@ def cmd_init(a):
     with locked():
         init_agents()
     print(str(STATE))
+
+
+def team_status():
+    record = read_json(TEAM)
+    if not record:
+        return {"live": False, "owner": None, "run": None, "pid": None, "started": None}
+    live = now() - record["started"] < 30
+    if not live:
+        try:
+            os.kill(record["pid"], 0)
+            live = True
+        except PermissionError:
+            live = True
+        except ProcessLookupError:
+            pass
+    return dict(record, live=live)
+
+
+def cmd_team(a):
+    with locked():
+        if not a.action:
+            team = team_status()
+            if a.json:
+                print(json.dumps(team))
+            elif team["run"] is None:
+                print("no team")
+            else:
+                print("%s %s pid %s (%s)" % (team["owner"], team["run"], team["pid"],
+                                             "live" if team["live"] else "stale"))
+            return
+        require_settings_editor(settings())
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", a.run):
+            die("invalid run id")
+        team = team_status()
+        same_run = team["run"] == a.run
+        if a.action == "release":
+            if same_run:
+                TEAM.unlink()
+                event("team", me(), text="released %s %s" % (team["owner"], a.run))
+            return
+        if not 0 < a.pid <= 2**31 - 1:
+            die("invalid pid")
+        if team["live"] and not same_run and not a.force:
+            die("team held by %s run %s" % (team["owner"], team["run"]), 6)
+        write_json(TEAM, {"owner": a.owner, "run": a.run, "pid": a.pid,
+                          "started": team["started"] if same_run else now()})
+        event("team", me(), text="acquired %s %s" % (a.owner, a.run))
+
+
+def cmd_snapshot(a):
+    if not 0 <= a.events <= 1000:
+        die("--events must be between 0 and 1000")
+    with locked():
+        data = settings()
+        root = Path(config_defaults().get("ORCH_PROJECT_ROOT") or ORCH_HOME.parent).resolve()
+        architect = dict(architect_settings(data), heartbeat=read_agent("architect") or None)
+        models = model_settings(data)
+        agents = [dict(agent, heartbeat=read_agent(name) or None, models=models[name])
+                  for name, agent in agent_registry(data).items()]
+        tasks = []
+        counts = dict.fromkeys(STATUSES, 0)
+        for path in TASKS.glob("T-*.json"):
+            try:
+                task = read_json(path)
+                if (not isinstance(task, dict) or not isinstance(task.get("id"), str)
+                        or task.get("status") not in STATUSES):
+                    continue
+                task = normalize_record(task)
+                if "order" in task:
+                    order_val = task["order"]
+                    if not (isinstance(order_val, (int, float)) and not isinstance(order_val, bool)
+                            and math.isfinite(order_val)):
+                        task.pop("order", None)
+                tasks.append(task)
+            except (OSError, RecursionError, SystemExit):  # Unreadable files or invalid identities.
+                continue
+            counts[task["status"]] += 1
+        tasks.sort(key=lambda task: task["id"])
+        snapshot = {
+            "schema": 1, "now": now(), "project": {"name": root.name, "root": str(root)},
+            "team": team_status(), "architect": architect, "agents": agents,
+            "tasks": tasks, "counts": counts, "config": config_settings(data),
+            "events": read_records(EVENTS, a.events),
+        }
+    print(json.dumps(snapshot, ensure_ascii=False))
 
 
 def validate_deps(tid, deps):
@@ -610,10 +1037,71 @@ def cmd_edit(a):
             die("task is running; cancel first before editing")
         if "deps" in fields:
             validate_deps(t["id"], fields["deps"])
+        if "priority" in fields and fields["priority"] != t.get("priority", 2):
+            t.pop("order", None)
         t.update(fields)
         save_task(t)
         event("edit", me(), t["to"], "edited: " + t["title"], t["id"])
     print("%s updated" % t["id"])
+
+
+def cmd_move(a):
+    target_id = a.before or a.after
+    with locked():
+        src = load_task(a.id)
+        if src["id"] == target_id:
+            die("cannot move %s relative to itself" % src["id"])
+        dst = load_task(target_id)
+        if src["status"] != "queued":
+            die("%s is %s, not queued" % (src["id"], src["status"]))
+        if dst["status"] != "queued":
+            die("%s is %s, not queued" % (dst["id"], dst["status"]))
+        prio = dst.get("priority", 2)
+        peers = [t for t in all_tasks()
+                 if t["status"] == "queued" and t.get("priority", 2) == prio and t["id"] != src["id"]]
+        peers.sort(key=queue_key)
+        idx = next(i for i, t in enumerate(peers) if t["id"] == dst["id"])
+        insert_at = idx if a.before else idx + 1
+        left = peers[insert_at - 1] if insert_at > 0 else None
+        right = peers[insert_at] if insert_at < len(peers) else None
+
+        src["priority"] = prio
+        renumber = False
+        if left is None:
+            hi = task_order(right)
+            candidate = hi - ORDER_STEP
+            if not math.isfinite(candidate) or not (candidate < hi):
+                renumber = True
+            else:
+                src["order"] = candidate
+        elif right is None:
+            lo = task_order(left)
+            ts = now()
+            candidate = min(ts, lo + ORDER_STEP) if ts > lo else lo + ORDER_STEP
+            if not math.isfinite(candidate) or not (lo < candidate):
+                renumber = True
+            else:
+                src["order"] = candidate
+        else:
+            lo = task_order(left)
+            hi = task_order(right)
+            mid = lo + (hi - lo) / 2.0
+            if hi - lo <= MIN_ORDER_GAP or not math.isfinite(mid) or not (lo < mid < hi):
+                renumber = True
+            else:
+                src["order"] = mid
+
+        if renumber:
+            ordered = peers[:insert_at] + [src] + peers[insert_at:]
+            for i, item in enumerate(ordered, 1):
+                item["order"] = float(i) * ORDER_STEP
+                save_task(item)
+        else:
+            save_task(src)
+
+        pos = ("before " + dst["id"]) if a.before else ("after " + dst["id"])
+        event("move", me(), src["to"], "moved %s (pri %s)" % (pos, prio), src["id"])
+    print("%s moved %s" % (src["id"], pos))
 
 
 def cmd_list(a):
@@ -679,6 +1167,10 @@ def pick_model(model_map, effort):
 def cmd_claim(a):
     agent = normalize_agent(a.agent)
     with locked():
+        data = settings()
+        agent_info = agent_registry(data).get(agent)
+        if agent_info is not None and not agent_info["enabled"]:
+            sys.exit(3)
         tasks = all_tasks()
         index = {t["id"]: t for t in tasks}
         busy = [t for t in tasks if t["to"] == agent and t["status"] == "running"]
@@ -688,13 +1180,14 @@ def cmd_claim(a):
             cands = [t for t in tasks if t["to"] in (agent, "any") and t["status"] == "queued" and deps_done(t, index)]
             if not cands:
                 sys.exit(3)
-            cands.sort(key=lambda t: (t.get("priority", 2), t["created"]))
+            cands.sort(key=queue_key)
             t = cands[0]
             effort = t.get("effort") or "medium"
-            cell = lane_override(agent, effort)
+            cell = lane_override(agent, effort, data)
+            inherited = model_settings(data)[agent][effort] if agent_info and not agent_info["builtin"] else {}
             model = (t.get("model_override") or cell.get("model")
-                     or pick_model(a.model_map, effort) or a.model)
-            run_effort = (cell.get("effort") or pick_model(
+                     or pick_model(a.model_map, effort) or a.model or inherited.get("model"))
+            run_effort = (cell.get("effort") or inherited.get("effort") or pick_model(
                 config_defaults().get(agent.upper() + "_EFFORT_MAP"), effort) or effort)
             if model:
                 valid_model(model)
@@ -717,9 +1210,16 @@ def cmd_claim(a):
         print(t["id"])
 
 
-def _finish(tid, status, result, who, etype):
+def check_status(t, expected):
+    """Refuses to act on a task that moved on since the caller looked at it."""
+    if expected and t["status"] != expected:
+        die("%s is now %s, so nothing was changed." % (t["id"], t["status"]))
+
+
+def _finish(tid, status, result, who, etype, expected=None):
     with locked():
         t = load_task(tid)
+        check_status(t, expected)
         if etype in ("submit", "fail", "block"):
             require_running(t)
         finish_run(t, status)
@@ -770,6 +1270,7 @@ def cmd_block(a):
 def cmd_approve(a):
     with locked():
         t = load_task(a.id)
+        check_status(t, a.if_status)
         finish_run(t, "done")
         t["status"] = "done"
         t["finished"] = now()
@@ -783,10 +1284,12 @@ def cmd_approve(a):
 def cmd_reject(a):
     with locked():
         t = load_task(a.id)
+        check_status(t, a.if_status)
         finish_run(t, "requeued")
         t["status"] = "queued"
         t["started"] = None
         t["finished"] = None
+        t.pop("order", None)
         if a.model is not None:
             t["model_override"] = valid_model(a.model) if a.model else None
         if a.to:
@@ -802,10 +1305,12 @@ def cmd_reject(a):
 def cmd_requeue(a):
     with locked():
         t = load_task(a.id)
+        check_status(t, a.if_status)
         finish_run(t, "requeued")
         t["status"] = "queued"
         t["started"] = None
         t["finished"] = None
+        t.pop("order", None)
         if a.model is not None:
             t["model_override"] = valid_model(a.model) if a.model else None
         if a.to:
@@ -818,7 +1323,7 @@ def cmd_requeue(a):
 
 
 def cmd_cancel(a):
-    _finish(a.id, "cancelled", a.reason or "", a.frm or me(), "cancel")
+    _finish(a.id, "cancelled", a.reason or "", a.frm or me(), "cancel", a.if_status)
     print("%s -> cancelled" % a.id.upper())
 
 
@@ -837,7 +1342,7 @@ def cmd_msg(a):
     text = " ".join(a.text) if a.text else sys.stdin.read()
     with locked():
         rec = event("msg", frm, to, text.strip(), task_id(a.task) if a.task else None)
-        targets = KNOWN_AGENTS if to == "all" else [to]
+        targets = known_agents() if to == "all" else [to]
         for tg in targets:
             if tg == frm:
                 continue
@@ -905,10 +1410,9 @@ def cmd_heartbeat(a):
 
 # ---------------------------------------------------------------- pretty status
 
-AGENT_COLOR = {"architect": "35", "codex": "32", "gemini": "34", "sonnet": "38;5;208", "user": "33"}
 STATE_STYLE = {  # symbol, colour
     "working": ("▶", "32"), "planning": ("▶", "32"), "reviewing": ("▶", "32"),
-    "idle": ("●", "33"), "stale": ("◌", "31"), "offline": ("○", "2"),
+    "idle": ("●", "33"), "stale": ("◌", "31"), "offline": ("○", "2"), "off": ("○", "2"),
 }
 
 
@@ -937,15 +1441,18 @@ def cmd_status(a):
     print(" " + rule)
 
     # agents
+    registry = agent_registry()
     rows = []
-    for ag in KNOWN_AGENTS:
+    for ag in ["architect"] + list(registry):
         d = read_agent(ag)
         st = d.get("status", "offline")
         hb = d.get("heartbeat") or 0
         if ag != "architect" and st not in ("offline",) and hb and now() - hb > 90:
             st = "stale"
+        if ag in registry and not registry[ag]["enabled"]:
+            st = "off"
         t = index.get(d.get("task") or "")
-        if t and st not in ("offline", "idle"):
+        if t and st not in ("offline", "idle", "off"):
             what = "%s %s" % (t["id"], t["title"])
             extra = fmt_age(t.get("started")) if t.get("started") else ""
         else:
@@ -965,12 +1472,12 @@ def cmd_status(a):
         room = tw - (len(extra) + 2 if extra else 0)
         what = what if len(what) <= room else what[:room - 1] + "…"
         doing = what + (" " * (room - len(what))) + (("  " + c("2", extra)) if extra else "")
-        dim = "2" if st == "offline" else ""
+        dim = "2" if st in ("offline", "off") else ""
         print("  %s%s%s  %s  %s" % (
-            c("1;" + AGENT_COLOR.get(ag, "37"), "%-10s" % ag),
+            c("1;" + agent_color(ag, registry), "%-10s" % ag),
             c(sc, "%s %-10s" % (sym, st)),
             c(dim, doing) if dim else doing,
-            c(AGENT_COLOR.get(ag, "37") if model else "2", "%-*s" % (mw, model or "-")),
+            c(agent_color(ag, registry) if model else "2", "%-*s" % (mw, model or "-")),
             c("31" if st == "stale" else "2", _ago(hb))))
 
     # tasks
@@ -1029,11 +1536,16 @@ def cmd_tail(a):
 
 
 def cmd_nudge(a):
-    """Type text into an agent's tmux pane (for interactive sessions)."""
+    agent = normalize_agent(a.agent)
+    with locked():
+        team = team_status()
+        if team["live"] and team["owner"] != "tmux":
+            event("nudge", me(), agent, " ".join(a.text))
+            print("nudged")
+            return
     session = os.environ.get("ORCH_SESSION", "nova-orch")
     panes = subprocess.run(["tmux", "list-panes", "-a", "-F", "#{@orch_id}|#{@orch_role}|#{pane_id}"],
                            capture_output=True, text=True).stdout.split()
-    agent = normalize_agent(a.agent)
     pid = next((parts[2] for pane in panes for parts in [pane.split("|")]
                 if len(parts) == 3 and parts[0] == session
                 and normalize_agent(parts[1]) == agent), None)
@@ -1055,9 +1567,9 @@ def cmd_reset(a):
         if arch.exists():
             die("an archive already exists for this second; try again")
         arch.mkdir(parents=True)
-        # Keep the lock inode and id counter in place for concurrent callers.
+        # Keep the lock inode, team ownership and id counter for concurrent callers.
         for path in STATE.iterdir():
-            if path not in (LOCK, COUNTER):
+            if path not in (LOCK, COUNTER, TEAM):
                 shutil.move(str(path), str(arch / path.name))
         ensure()
         init_agents()
@@ -1068,7 +1580,7 @@ def cmd_reset(a):
 
 def task_arguments(s, edit=False):
     s.add_argument("--to", required=not edit, type=normalize_agent,
-                   help="codex | gemini | sonnet | architect (claude) | any")
+                   help="registered agent | architect (claude) | any")
     s.add_argument("--title", required=not edit)
     body = s.add_mutually_exclusive_group()
     body.add_argument("--body", help="task body, or - for stdin")
@@ -1124,14 +1636,35 @@ def main():
     def task(s):
         s.add_argument("id", type=task_id)
 
+    def if_status(s):
+        s.add_argument("--if-status", choices=STATUSES, metavar="STATUS",
+                       help="change nothing unless the task still has this status")
+
     def json_flag(s):
         s.add_argument("--json", action="store_true", help="print JSON")
 
     command("init", cmd_init, "initialize the task board and agent records")
+    s = command("team", cmd_team, "show or change team ownership")
+    json_flag(s)
+    actions = s.add_subparsers(dest="action")
+    acquire = actions.add_parser("acquire")
+    acquire.add_argument("--owner", required=True, choices=("tmux", "app", "headless"))
+    acquire.add_argument("--run", required=True)
+    acquire.add_argument("--pid", required=True, type=int)
+    acquire.add_argument("--force", action="store_true")
+    actions.add_parser("release").add_argument("--run", required=True)
+    s = command("snapshot", cmd_snapshot, "read the whole board as JSON")
+    s.add_argument("--json", action="store_true", required=True)
+    s.add_argument("--events", type=int, default=100)
     s = command("add", cmd_add, "create a queued task")
     task_arguments(s); identity(s)
     s = command("edit", cmd_edit, "edit supplied fields on a task that is not running")
     task(s); task_arguments(s, edit=True)
+    s = command("move", cmd_move, "move a queued task before or after another queued task")
+    task(s)
+    place = s.add_mutually_exclusive_group(required=True)
+    place.add_argument("--before", type=task_id, help="place before this queued task")
+    place.add_argument("--after", type=task_id, help="place after this queued task")
     s = command("list", cmd_list, "list tasks and their current status", ("ls",))
     s.add_argument("--status"); s.add_argument("--to", type=normalize_agent)
     s.add_argument("--all", action="store_true"); json_flag(s)
@@ -1152,16 +1685,16 @@ def main():
     s = command("block", cmd_block, "stop a running task with a blocking reason")
     task(s); identity(s); s.add_argument("--reason", required=True)
     s = command("approve", cmd_approve, "approve a task and mark it done")
-    task(s); identity(s); s.add_argument("--note")
+    task(s); identity(s); if_status(s); s.add_argument("--note")
     for name, fn, help in (("reject", cmd_reject, "request changes and queue a task again"),
                            ("requeue", cmd_requeue, "queue a task again, optionally changing its lane or model")):
-        s = command(name, fn, help); task(s); identity(s)
+        s = command(name, fn, help); task(s); identity(s); if_status(s)
         s.add_argument("--to", type=normalize_agent)
         s.add_argument("--effort", choices=EFFORTS); s.add_argument("--model")
         if name == "reject":
             s.add_argument("--note", required=True)
     s = command("cancel", cmd_cancel, "cancel a task, including a running task")
-    task(s); identity(s); s.add_argument("--reason")
+    task(s); identity(s); if_status(s); s.add_argument("--reason")
     s = command("note", cmd_note, "append a note to a task")
     task(s); identity(s); s.add_argument("text")
     s = command("rm", cmd_rm, "move a task and its logs to trash")
@@ -1171,12 +1704,30 @@ def main():
     s = command("trash", cmd_trash, "list removed tasks available to restore")
     json_flag(s)
 
+    s = command("agent", cmd_agent, "list, configure, or check registered agents")
+    json_flag(s)
+    actions = s.add_subparsers(dest="action")
+    for action in ("show", "add", "set", "enable", "disable", "rm", "test"):
+        sub = actions.add_parser(action)
+        sub.add_argument("id")
+        if action in ("show", "test"):
+            sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+        if action in ("add", "set"):
+            sub.add_argument("--type", choices=AGENT_TYPES, required=action == "add")
+            sub.add_argument("--command"); sub.add_argument("--role")
+        if action == "add":
+            sub.add_argument("--model"); sub.add_argument("--effort", choices=RUN_EFFORTS)
+            sub.add_argument("--disabled", action="store_true")
+    s = command("config", cmd_config, "show or set dashboard and worker settings")
+    s.add_argument("key", nargs="?"); s.add_argument("value", nargs="?")
+    s.add_argument("--reset", action="store_true"); json_flag(s)
+
     s = command("architect", cmd_architect, "show or set the architect for the next restart")
     s.add_argument("provider", nargs="?", choices=PROVIDERS)
     s.add_argument("--model"); s.add_argument("--effort", choices=RUN_EFFORTS)
     s.add_argument("--reset", action="store_true"); json_flag(s)
     s = command("model", cmd_model, "show or set lane models and run efforts")
-    s.add_argument("lane", nargs="?", choices=LANES)
+    s.add_argument("lane", nargs="?")
     s.add_argument("task_effort", nargs="?", choices=EFFORTS)
     s.add_argument("model", nargs="?")
     s.add_argument("--effort", choices=RUN_EFFORTS)
@@ -1224,6 +1775,11 @@ def main():
                 die("invalid model map; expected task-effort=model pairs")
             if model.strip():
                 valid_model(model.strip())
+    target = getattr(a, "to", None)
+    if target is not None:
+        target_agent = agent_registry().get(target)
+        if target_agent is not None and not target_agent["enabled"]:
+            print("orch: warning: agent %s is disabled" % target, file=sys.stderr)
     a.fn(a)
 
 

@@ -28,7 +28,7 @@ PROJ="$ORCH_PROJECT_ROOT"
 BIN="${ORCH_BIN_DIR:-$HOME/.local/bin}"
 G="\033[32m"; R="\033[31m"; Y="\033[33m"; N="\033[0m"
 
-for f in "$HERE/start.sh" "$HERE/install.sh" "$HERE/bin/orch" "$HERE/bin/worker" "$HERE/bin/architect" "$HERE/dashboard.py"; do
+for f in "$HERE/start.sh" "$HERE/install.sh" "$HERE/bin/orch" "$HERE/bin/worker" "$HERE/bin/architect" "$HERE/bin/claude-stream" "$HERE/dashboard.py"; do
   [ -f "$f" ] && chmod +x "$f"
 done
 
@@ -103,7 +103,7 @@ esac
 ARCH_PROVIDER="${ORCH_ARCHITECT:-claude}"
 if command -v python3 >/dev/null 2>&1; then
   "$HERE/bin/orch" init >/dev/null 2>&1 || true
-  DETECTED="$("$HERE/bin/orch" architect --json 2>/dev/null | python3 -c '
+  DETECTED="$("$HERE/bin/orch" architect --json 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     print(json.load(sys.stdin).get("provider") or "")
@@ -113,12 +113,21 @@ except Exception:
   [ -n "$DETECTED" ] && ARCH_PROVIDER="$DETECTED"
 fi
 
-# Collect required CLIs: chosen architect + enabled worker lanes.
+# Collect required CLIs: chosen architect + enabled agents.
 REQ_CLIS=" "
+EXTRA_BINS=()
+ENABLED_AGENTS=""
 add_req() {
+  local bin="$1"
+  [ -n "$bin" ] || return 0
   case "$REQ_CLIS" in
-    *" $1 "*) ;;
-    *) REQ_CLIS="$REQ_CLIS$1 " ;;
+    *" $bin "*) ;;
+    *)
+      REQ_CLIS="$REQ_CLIS$bin "
+      case "$bin" in
+        tmux|python3|claude|codex|agy) ;;
+        *) EXTRA_BINS+=("$bin") ;;
+      esac ;;
   esac
 }
 
@@ -128,13 +137,39 @@ case "$ARCH_PROVIDER" in
   gemini) add_req agy ;;
 esac
 
-for LANE in $ORCH_WORKERS; do
-  case "$LANE" in
-    codex)  add_req codex ;;
-    gemini) add_req agy ;;
-    sonnet) add_req claude ;;
-  esac
-done
+if command -v python3 >/dev/null 2>&1; then
+  while IFS='|' read -r aid abin; do
+    [ -n "$aid" ] || continue
+    ENABLED_AGENTS="${ENABLED_AGENTS:+$ENABLED_AGENTS }$aid"
+    add_req "$abin"
+  done <<EOF
+$("$HERE/bin/orch" agent --json 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if not isinstance(rows, list):
+    sys.exit(0)
+for row in rows:
+    if not isinstance(row, dict) or not row.get("enabled"):
+        continue
+    aid = str(row.get("id") or "")
+    abin = str(row.get("bin") or "")
+    if aid:
+        print("%s|%s" % (aid, abin))
+')
+EOF
+else
+  ENABLED_AGENTS="$ORCH_WORKERS"
+  for LANE in $ORCH_WORKERS; do
+    case "$LANE" in
+      codex)  add_req codex ;;
+      gemini) add_req agy ;;
+      sonnet) add_req claude ;;
+    esac
+  done
+fi
 
 is_req() {
   case "$REQ_CLIS" in
@@ -144,7 +179,7 @@ is_req() {
 }
 
 echo
-echo "Checking tools (architect: $ARCH_PROVIDER, workers: ${ORCH_WORKERS:-none}):"
+echo "Checking tools (architect: $ARCH_PROVIDER, workers: ${ENABLED_AGENTS:-none}):"
 MISSING_REQ=0
 check_tool() {
   local bin="$1" hint="$2" required="$3"
@@ -158,11 +193,27 @@ check_tool() {
   fi
 }
 
+check_extra_tool() {
+  local bin="$1" hint="$2" found=""
+  if found="$(command -v "$bin" 2>/dev/null)"; then
+    printf "  ${G}✔${N} %-8s %s\n" "$bin" "$found"
+  else
+    printf "  ${R}✖${N} %-8s (required) -> %s\n" "$bin" "$hint"
+    MISSING_REQ=1
+  fi
+}
+
 check_tool tmux    "brew install tmux" 1
 check_tool python3 "xcode-select --install" 1
 check_tool claude  "npm i -g @anthropic-ai/claude-code   (then: claude, /login)" "$(is_req claude && echo 1 || echo 0)"
 check_tool codex   "npm i -g @openai/codex   (then: codex login)" "$(is_req codex && echo 1 || echo 0)"
 check_tool agy     "Antigravity CLI from https://antigravity.google   (then: agy login)" "$(is_req agy && echo 1 || echo 0)"
+I=0
+EXTRA_COUNT=${#EXTRA_BINS[@]}
+while [ "$I" -lt "$EXTRA_COUNT" ]; do
+  check_extra_tool "${EXTRA_BINS[$I]}" "install ${EXTRA_BINS[$I]} (needed by an enabled agent)"
+  I=$((I + 1))
+done
 
 echo
 if [ "$MISSING_REQ" -ne 0 ]; then

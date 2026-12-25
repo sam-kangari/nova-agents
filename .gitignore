@@ -6,3 +6,8 @@ state/
 archive/
 plans/*
 !plans/.gitkeep
+_drafts/
+tools/windows-test/probe-result.json
+desktop/node_modules/
+desktop/out/
+desktop/.cache/

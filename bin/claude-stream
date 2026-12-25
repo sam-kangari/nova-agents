@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Run a Claude CLI stream-json command and write readable log lines as events arrive.
+
+Usage: claude-stream <command> [args...]
+"""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import unicodedata
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+MAX_TOOL_LINE = 160
+TOOL_DETAIL_KEYS = (
+    "command",
+    "file_path",
+    "path",
+    "notebook_path",
+    "pattern",
+    "query",
+    "url",
+    "description",
+    "prompt",
+    "target",
+    "name",
+)
+
+
+class _Cancelled(Exception):
+    def __init__(self, signum):
+        self.signum = signum
+
+
+def sanitize_line(text):
+    text = ANSI_RE.sub("", text)
+    chars = []
+    for ch in text:
+        if ch in ("\r", "\n", "\t"):
+            chars.append(" ")
+        elif unicodedata.category(ch).startswith("C") or ch in ("\u2028", "\u2029"):
+            continue
+        else:
+            chars.append(ch)
+    return " ".join("".join(chars).split())
+
+
+def tool_detail(inp):
+    if isinstance(inp, str):
+        return sanitize_line(inp)
+    if not isinstance(inp, dict):
+        return ""
+    for key in TOOL_DETAIL_KEYS:
+        val = inp.get(key)
+        if isinstance(val, str) and val.strip():
+            return sanitize_line(val)
+    for key, val in inp.items():
+        if isinstance(val, str) and val.strip():
+            return sanitize_line(val)
+        if isinstance(val, (int, float, bool)):
+            return sanitize_line("%s=%s" % (key, val))
+    return ""
+
+
+def format_tool_use(block):
+    name = sanitize_line(str(block.get("name") or "tool")) or "tool"
+    detail = tool_detail(block.get("input"))
+    line = "\u00b7 %s: %s" % (name, detail) if detail else "\u00b7 %s" % name
+    if len(line) > MAX_TOOL_LINE:
+        line = line[:MAX_TOOL_LINE - 3] + "..."
+    return line
+
+
+def write_flush(text):
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
+def write_block(text):
+    if not text:
+        return
+    if not text.endswith("\n"):
+        text += "\n"
+    write_flush(text)
+
+
+def _norm_lines(text):
+    return "\n".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def already_emitted(text, emitted):
+    stripped = text.strip()
+    if not stripped:
+        return True
+    if any(stripped == prev or stripped in prev for prev in emitted):
+        return True
+    joined = "\n".join(emitted)
+    if stripped == joined or stripped in joined:
+        return True
+    norm_text = _norm_lines(stripped)
+    norm_joined = _norm_lines(joined)
+    if norm_text and (norm_text == norm_joined or norm_text in norm_joined):
+        return True
+    return False
+
+
+def kill_descendants(pid, sig):
+    try:
+        out = subprocess.run(
+            ["pgrep", "-P", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=1,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    for tok in out.split():
+        if tok.isdigit():
+            cpid = int(tok)
+            kill_descendants(cpid, sig)
+            try:
+                os.kill(cpid, sig)
+            except ProcessLookupError:
+                pass
+
+
+def stop_child(proc, sig):
+    if proc.poll() is not None:
+        return
+    kill_descendants(proc.pid, sig)
+    try:
+        proc.send_signal(sig)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        kill_descendants(proc.pid, signal.SIGKILL)
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def main():
+    cmd = sys.argv[1:]
+    if not cmd:
+        sys.stderr.write("usage: claude-stream <command> [args...]\n")
+        return 2
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+    except FileNotFoundError:
+        sys.stderr.write("claude-stream: command not found: %s\n" % cmd[0])
+        return 127
+    except OSError as exc:
+        sys.stderr.write("claude-stream: %s\n" % exc)
+        return 126
+
+    def handle_signal(signum, _frame):
+        raise _Cancelled(signum)
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    emitted = []
+    result_is_error = False
+
+    try:
+        while True:
+            line = proc.stdout.readline()
+            if not line:
+                break
+            raw = line.rstrip("\r\n")
+            try:
+                obj = json.loads(raw) if raw else None
+            except ValueError:
+                obj = None
+
+            if not isinstance(obj, dict):
+                write_flush(line)
+                continue
+
+            etype = obj.get("type")
+            if etype == "assistant":
+                msg = obj.get("message")
+                content = msg.get("content") if isinstance(msg, dict) else obj.get("content")
+                if isinstance(content, list):
+                    for block in content:
+                        if not isinstance(block, dict):
+                            continue
+                        btype = block.get("type")
+                        if btype == "text":
+                            text = block.get("text")
+                            if isinstance(text, str) and text:
+                                write_block(text)
+                                if text.strip():
+                                    emitted.append(text.strip())
+                        elif btype == "tool_use":
+                            write_flush(format_tool_use(block) + "\n")
+            elif etype == "result":
+                if obj.get("is_error"):
+                    result_is_error = True
+                res_text = obj.get("result")
+                if isinstance(res_text, str) and res_text.strip():
+                    if not already_emitted(res_text, emitted):
+                        write_block(res_text)
+                        emitted.append(res_text.strip())
+                elif result_is_error and isinstance(obj.get("errors"), list):
+                    for err in obj["errors"]:
+                        if isinstance(err, str) and err.strip() and not already_emitted(err, emitted):
+                            write_block(err)
+                            emitted.append(err.strip())
+            # Unknown event types (including user, system, tool_result) are ignored.
+    except _Cancelled as exc:
+        stop_child(proc, exc.signum)
+        return 128 + exc.signum
+    except BrokenPipeError:
+        stop_child(proc, signal.SIGTERM)
+        return 0
+
+    rc = proc.wait()
+    if rc < 0:
+        return 128 + (-rc)
+    if rc != 0:
+        return rc
+    if result_is_error:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

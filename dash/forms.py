@@ -119,7 +119,9 @@ class Form:
         canvas = app.canvas
         h, w = canvas.size()
         box_w = w if w < 60 else min(w - 4, 84)
-        extra = 3 + bool(self.note)  # borders, message line, note
+        errors = ui.wrap(ui.one_line(self.error), box_w - 4)[:3] if self.error else []
+        lines = max(1, len(errors))  # a long refusal from orch is wrapped, not cut
+        extra = 2 + lines + bool(self.note)  # borders, message lines, note
         box_h = min(h - 1, self.rows + extra + 1)  # the last line would lose a corner
         x, y = (w - box_w) // 2, max(0, (h - box_h) // 2)
         canvas.fill(y, x, box_h, box_w)
@@ -128,7 +130,7 @@ class Form:
         if self.note and h >= 14:
             canvas.put(row, x + 2, ui.clip(self.note, box_w - 4), "warn")
             row += 1
-        room = max(1, y + box_h - 2 - row)
+        room = max(1, y + box_h - 1 - lines - row)
         start = min(max(0, self.index - room + 1), max(0, self.rows - room))
         label_w = max(len(f.label) for f in self.fields) + 2
         value_w = max(4, box_w - label_w - 6)
@@ -152,12 +154,13 @@ class Form:
                 self._draw_text(canvas, row, col, value_w, field, focus)
             row += 1
         hint = "Enter send  Esc cancel" if self.quick else "Ctrl-S save  Esc cancel  Tab next"
-        if self.error:
-            message, style = self.error, "err"
-        else:
-            current = self.fields[self.index] if self.index < len(self.fields) else None
-            message, style = (current.hint if current and current.hint else hint), "dim"
-        canvas.put(y + box_h - 2, x + 2, ui.clip(ui.one_line(message), box_w - 4), style)
+        if errors:
+            for i, line in enumerate(errors):
+                canvas.put(y + box_h - 1 - lines + i, x + 2, line, "err", box_w - 4)
+            return
+        current = self.fields[self.index] if self.index < len(self.fields) else None
+        message = current.hint if current and current.hint else hint
+        canvas.put(y + box_h - 2, x + 2, ui.clip(ui.one_line(message), box_w - 4), "dim")
 
     @staticmethod
     def _draw_text(canvas, row, col, size, field, focus):

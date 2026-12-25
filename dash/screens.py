@@ -12,6 +12,7 @@ HELP = [
     ("Enter", "full detail, again for the live log"),
     ("Esc", "back"),
     ("b", "kanban board"),
+    ("c", "agents as cards or a table"),
     ("f", "feed: all events or messages only"),
     ("m", "motion on or off"),
     ("Act", None),
@@ -25,6 +26,7 @@ HELP = [
     ("D", "remove (u undoes it)"),
     ("Screens", None),
     ("M", "models: architect and lanes"),
+    ("S", "agents, motion and workers"),
     ("s", "stats"),
     ("?", "this help"),
     ("q", "quit"),
@@ -93,8 +95,9 @@ def draw_models(app):
     canvas.put(y, 1, "Architect changes apply after \"nova-agents restart\"" if w >= 54
                else "Applies after: nova-agents restart", "warn", w - 2)
     y += 1
-    lanes = data.workers()
-    label = 9
+    lanes = app.lanes
+    row = min(row, len(lanes))
+    label = max(9, min(14, max(map(len, lanes), default=0) + 2))
     each = max(8, (w - label - 1) // len(EFFORTS))
     canvas.rule(y, "LANES by task effort", "used by the next claimed task")
     y += 1
@@ -147,13 +150,15 @@ def draw_stats(app):
         columns = [("done", "DONE", 6), ("failed", "FAIL", 6), ("rework", "REDO", 6), ("avg_seconds", "AVG", 8)]
         if w >= 60:
             columns += [("review", "REVIEW", 8), ("queued", "QUEUED", 8), ("busy_seconds", "BUSY", 8)]
+        lanes = value.get("lanes") if isinstance(value.get("lanes"), dict) else {}
         label = 11 if w >= 60 else 10
+        longest = max((len(str(n)) for n in lanes), default=0) + 2
+        label = max(label, min(longest, w - sum(c[2] for c in columns)))
         canvas.put(1, 1, "LANE", "dim")
         x = label
         for _, title, size in columns:
             canvas.put(1, x, title, "dim", size - 1)
             x += size
-        lanes = value.get("lanes") if isinstance(value.get("lanes"), dict) else {}
         rows = list(lanes.items())[:max(0, h - 5)] + [("total", value.get("total") or {})]
         for y, (name, stats) in enumerate(rows, 2):
             stats = stats if isinstance(stats, dict) else {}

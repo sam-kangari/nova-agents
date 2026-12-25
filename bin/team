@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Run enabled workers in the foreground without a terminal multiplexer."""
+import argparse
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import stat
+import subprocess
+import sys
+import time
+import uuid
+
+
+HERE = Path(__file__).resolve().parents[1]
+
+
+class Team:
+    def __init__(self, args):
+        self.args = args
+        self.run = args.run or uuid.uuid4().hex
+        self.env = dict(os.environ, ORCH_HOME=str(HERE), ORCH_AGENT="architect")
+        # Workers check this too: an agent can be changed while its worker runs.
+        self.env.pop("ORCH_SKIP_CLAUDE", None)
+        if getattr(args, "skip_claude", False):
+            self.env["ORCH_SKIP_CLAUDE"] = "1"
+        self.workers = {}
+        self.streams = {}
+        self.poller = select.poll()
+        self.output = bytearray()
+        self.stdout = sys.stdout.fileno()
+        self.stdout_open = True
+        self.stopping = False
+        self.lost = False
+        self.failures = 0
+        self.agents = []
+        self.settings_stamp = None
+        self.stale_run = None
+        mode = os.fstat(self.stdout).st_mode
+        if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+            self.poller.register(self.stdout, select.POLLERR | select.POLLHUP)
+            os.set_blocking(self.stdout, False)
+        if args.stdin_guard:
+            self.poller.register(sys.stdin.fileno(), select.POLLIN | select.POLLHUP)
+
+    def orch(self, *args):
+        return subprocess.run(
+            [sys.executable, str(HERE / "bin/orch"), *args], env=self.env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, timeout=5,
+        )
+
+    def read(self, *args):
+        result = self.orch(*args)
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip())
+        return json.loads(result.stdout)
+
+    @staticmethod
+    def read_team():
+        try:
+            return json.loads((HERE / "state/team.json").read_text())
+        except FileNotFoundError:
+            return {"run": None, "pid": None}
+
+    @staticmethod
+    def live(team):
+        if not team.get("run"):
+            return False
+        if time.time() - team["started"] < 30:
+            return True
+        try:
+            os.kill(team["pid"], 0)
+            return True
+        except PermissionError:
+            return True
+        except ProcessLookupError:
+            return False
+
+    @staticmethod
+    def config_stamp():
+        stamp = []
+        for name in ("settings.json", "config.sh"):
+            try:
+                info = (HERE / name).stat()
+                stamp.append((info.st_mtime_ns, info.st_size))
+            except FileNotFoundError:
+                stamp.append(None)
+        return tuple(stamp)
+
+    def stop(self, *_):
+        self.stopping = True
+
+    def emit(self, kind, **fields):
+        if self.stdout_open:
+            event = dict(ts=time.time(), type=kind, run=self.run, **fields)
+            self.output.extend((json.dumps(event) + "\n").encode())
+            self.flush()
+
+    def flush(self):
+        if not self.stdout_open:
+            return
+        try:
+            if self.output:
+                count = os.write(self.stdout, self.output)
+                del self.output[:count]
+        except BlockingIOError:
+            if len(self.output) > 1024 * 1024:
+                self.stop()
+        except (BrokenPipeError, OSError):
+            self.stdout_open = False
+            self.output.clear()
+            self.stop()
+
+    def io(self, timeout=100):
+        for fd, flags in self.poller.poll(timeout):
+            if fd == self.stdout:
+                if flags & (select.POLLERR | select.POLLHUP):
+                    self.stdout_open = False
+                    self.output.clear()
+                    self.poller.unregister(fd)
+                    self.stop()
+            elif self.args.stdin_guard and fd == sys.stdin.fileno():
+                if not os.read(fd, 4096):
+                    self.poller.unregister(fd)
+                    self.stop()
+            elif fd in self.streams:
+                stream, agent, pending = self.streams[fd]
+                data = os.read(fd, 65536)
+                pending += data
+                lines = pending.split(b"\n")
+                pending = lines.pop()
+                for line in lines:
+                    self.emit("worker_output", agent=agent, text=line.decode(errors="replace"))
+                # Bound memory even if a CLI writes a line without a newline.
+                if not data or len(pending) >= 65536:
+                    if pending:
+                        self.emit("worker_output", agent=agent, text=pending.decode(errors="replace"))
+                    pending = b""
+                if not data:
+                    self.poller.unregister(fd)
+                    del self.streams[fd]
+                    stream.close()
+                else:
+                    self.streams[fd] = (stream, agent, pending)
+        self.flush()
+
+    @staticmethod
+    def groups(pid):
+        # The worker gives its CLI a separate process group. Both remain in the
+        # private session we created, even if the worker dies before cleanup.
+        result = subprocess.run(["ps", "-axo", "pid=,pgid="],
+                                capture_output=True, text=True, timeout=5, check=True)
+        groups = {pid}
+        for line in result.stdout.splitlines():
+            child, group = map(int, line.split())
+            try:
+                if os.getsid(child) == pid:
+                    groups.add(group)
+            except (ProcessLookupError, PermissionError):
+                pass
+        return groups
+
+    @staticmethod
+    def signal_groups(groups, sig):
+        for group in groups:
+            try:
+                os.killpg(group, sig)
+            except (ProcessLookupError, PermissionError):
+                pass  # macOS reports EPERM for a group that only has exited members left
+
+    def stale_workers(self):
+        result = subprocess.run(["ps", "-axww", "-o", "pid=,command="],
+                                capture_output=True, text=True, timeout=5, check=True)
+        commands = {"%s %s %s" % (HERE / "bin/worker", agent["id"], self.stale_run)
+                    for agent in self.agents}
+        workers = set()
+        for line in result.stdout.splitlines():
+            pid, command = line.strip().split(None, 1)
+            # ps shows the shebang interpreter before the script on macOS and Linux.
+            interpreter, _, arguments = command.partition(" ")
+            if command not in commands and not (
+                    Path(interpreter).name == "bash" and arguments in commands):
+                continue
+            pid = int(pid)
+            try:
+                if os.getsid(pid) == pid:
+                    workers.add(pid)
+            except ProcessLookupError:
+                pass
+        return workers
+
+    def cleanup_stale(self):
+        groups = set()
+        for pid in self.stale_workers():
+            groups.update(self.groups(pid))
+        try:
+            self.signal_groups(groups, signal.SIGTERM)
+            deadline = time.monotonic() + 10
+            remaining = set(groups)
+            while remaining and time.monotonic() < deadline:
+                for group in list(remaining):
+                    try:
+                        os.killpg(group, 0)
+                    except (ProcessLookupError, PermissionError):
+                        remaining.remove(group)
+                if remaining:
+                    self.io()
+        finally:
+            self.signal_groups(groups, signal.SIGKILL)
+        self.stale_run = None
+
+    def reap(self):
+        now = time.monotonic()
+        for agent, worker in self.workers.items():
+            proc = worker["proc"]
+            if proc is None:
+                continue
+            code = proc.poll()
+            if now - worker["started"] >= 60:
+                worker["delay"] = 1
+            if code is not None:
+                self.signal_groups(self.groups(proc.pid), signal.SIGKILL)
+                self.emit("worker_exited", agent=agent, code=code)
+                worker["proc"] = None
+                worker["next"] = time.monotonic() + worker["delay"]
+                worker["delay"] = min(30, worker["delay"] * 2)
+
+    def skip_agent(self, agent):
+        if not getattr(self.args, "skip_claude", False):
+            return False
+        if agent.get("type") == "claude":
+            return True
+        # Any word counts, so that "env claude -p" is found as well.
+        words = " ".join(v for v in (agent.get("bin"), agent.get("command")) if isinstance(v, str))
+        return any(Path(word.strip("'\"")).name == "claude" for word in words.split())
+
+    def tick(self):
+        try:
+            team = self.read_team()
+            if team["run"] != self.run or team["pid"] != os.getpid():
+                self.lost = True
+                self.stop()
+                return
+            stamp = self.config_stamp()
+            if self.settings_stamp != stamp:
+                agents = self.read("agent", "--json")
+                if not isinstance(agents, list) or any(
+                        not isinstance(agent.get("id"), str)
+                        or not isinstance(agent.get("enabled"), bool) for agent in agents):
+                    raise ValueError("invalid agent list")
+                self.agents = agents
+                self.settings_stamp = stamp
+        except (OSError, ValueError, KeyError, TypeError, AttributeError,
+                RuntimeError, subprocess.SubprocessError) as exc:
+            self.settings_stamp = None
+            self.failures += 1
+            print("team: read failed (%d/10): %s" %
+                  (self.failures, " ".join(str(exc).splitlines())), file=sys.stderr)
+            if self.failures >= 10:
+                self.stop()
+            return
+        self.failures = 0
+        if self.stale_run:
+            self.cleanup_stale()
+            # Cleanup may take ten seconds; recheck ownership before any spawn.
+            return
+        for agent in self.agents:
+            if self.stopping:
+                break
+            if not agent["enabled"] or self.skip_agent(agent):
+                continue
+            aid = agent["id"]
+            worker = self.workers.setdefault(aid, {"proc": None, "delay": 1, "next": 0})
+            if worker["proc"] is not None or time.monotonic() < worker["next"]:
+                continue
+            proc = subprocess.Popen(
+                [str(HERE / "bin/worker"), aid, self.run], env=self.env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            worker.update(proc=proc, started=time.monotonic())
+            fd = proc.stdout.fileno()
+            self.streams[fd] = (proc.stdout, aid, b"")
+            self.poller.register(fd, select.POLLIN | select.POLLHUP)
+            self.emit("worker_started", agent=aid, pid=proc.pid)
+
+    def shutdown(self):
+        self.emit("stopping")
+        active = [w["proc"] for w in self.workers.values() if w["proc"] is not None]
+        groups = set()
+        for proc in active:
+            groups.add(proc.pid)
+            if proc.poll() is None:
+                proc.terminate()
+        for proc in active:
+            try:
+                groups.update(self.groups(proc.pid))
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("team: cannot inspect worker session: %s" % exc, file=sys.stderr)
+        deadline = time.monotonic() + 10
+        # poll() reaps children: kill(pid, 0) alone also sees unreaped exits.
+        while any(proc.poll() is None for proc in active) and time.monotonic() < deadline:
+            self.io()
+        for proc in active:
+            try:
+                groups.update(self.groups(proc.pid))
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("team: cannot inspect worker session: %s" % exc, file=sys.stderr)
+        self.signal_groups(groups, signal.SIGKILL)
+        for proc in active:
+            code = proc.wait()
+            agent = next(a for a, w in self.workers.items() if w["proc"] is proc)
+            self.emit("worker_exited", agent=agent, code=code)
+        self.io(0)
+        for stream, _, _ in self.streams.values():
+            stream.close()
+        if not self.lost:
+            try:
+                team = self.read_team()
+                self.lost = team["run"] != self.run or team["pid"] != os.getpid()
+            except (OSError, ValueError, KeyError, TypeError):
+                # Release itself checks the run under the board lock.
+                pass
+        if not self.lost:
+            result = self.orch("team", "release", "--run", self.run)
+            if result.returncode:
+                raise RuntimeError(result.stderr.strip())
+        self.emit("stopped")
+
+    def main(self):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, self.stop)
+        try:
+            previous = self.read_team()
+            if previous["run"] != self.run and not self.live(previous):
+                self.stale_run = previous["run"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print("team: %s" % exc, file=sys.stderr)
+            return 1
+        result = self.orch("team", "acquire", "--owner", self.args.owner,
+                           "--run", self.run, "--pid", str(os.getpid()))
+        if result.returncode:
+            sys.stderr.write(result.stderr)
+            return result.returncode
+        code = 0
+        try:
+            # Fail before starting workers if their sessions cannot be inspected.
+            self.groups(os.getpid())
+            self.emit("started")
+            next_tick = 0
+            while not self.stopping:
+                self.reap()
+                if time.monotonic() >= next_tick:
+                    self.tick()
+                    next_tick = time.monotonic() + 1
+                self.io()
+        except Exception as exc:
+            print("team: %s" % exc, file=sys.stderr)
+            code = 1
+        finally:
+            try:
+                self.shutdown()
+            except Exception as exc:
+                print("team: %s" % exc, file=sys.stderr)
+                code = 1
+        return 7 if self.lost else (1 if self.failures >= 10 else code)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run")
+    run.add_argument("--owner", choices=("app", "headless"), default="headless")
+    run.add_argument("--run")
+    run.add_argument("--stdin-guard", action="store_true")
+    run.add_argument("--skip-claude", action="store_true")
+    return Team(parser.parse_args()).main()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
