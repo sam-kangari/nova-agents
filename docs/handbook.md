@@ -2,6 +2,8 @@
 
 A quick guide to running your agent team and using the dashboard.
 
+Want to see it first? Watch the [90-second video](nova-agents-tmux.mp4).
+
 ## 1. What it is
 
 Nova Agents runs a team of coding agents inside one `tmux` window, which splits your terminal into panes. One lead agent, called the architect, plans your goal and checks the results. Worker agents claim tasks from a shared board and write code in parallel. You watch progress and steer the team from one live dashboard.

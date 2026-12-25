@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="xterm.css">
+<script src="xterm.js"></script>
+<script src="addon-unicode11.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { width: 1920px; height: 1080px; overflow: hidden; background: #0d1017; color: #e8ebf2; font-family: -apple-system, "Helvetica Neue", sans-serif; }
+  #screen { position: absolute; top: 0; left: 0; width: 1920px; height: 968px; display: flex; align-items: center; justify-content: center; }
+  #term { position: relative; }
+  .xterm .xterm-viewport { overflow: hidden !important; background: transparent !important; }
+  .xterm .xterm-scrollable-element > .scrollbar { display: none; }
+  #box { position: absolute; z-index: 20; display: none; border: 3px solid #4fd8e8; border-radius: 6px; box-shadow: 0 0 0 4000px rgba(5, 7, 11, 0.62); }
+  #bar { position: absolute; left: 0; bottom: 0; width: 1920px; height: 112px; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 32px; padding: 0 56px; background: #161b26; border-top: 2px solid #2b3345; }
+  #caption { font-size: 38px; font-weight: 600; white-space: nowrap; }
+  #keys { display: flex; gap: 12px; }
+  kbd { min-width: 68px; padding: 8px 18px 10px; text-align: center; font: 600 32px Menlo, monospace; color: #10141c; background: #f2f4f8; border-radius: 10px; box-shadow: 0 5px 0 #7d879c; }
+  #card { position: absolute; inset: 0; z-index: 40; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 34px; background: #0d1017; text-align: center; }
+  #card h1 { font-size: 112px; letter-spacing: -1px; }
+  #card h1 b { color: #4fd8e8; }
+  #card h2 { font-size: 46px; font-weight: 500; color: #c3cad8; }
+  #card small { margin-top: 56px; font-size: 26px; color: #8e98ac; }
+  #card ol { list-style: none; counter-reset: step; text-align: left; font: 34px Menlo, monospace; }
+  #card li { counter-increment: step; margin: 18px 0; padding: 20px 32px; background: #161b26; border: 2px solid #2b3345; border-radius: 12px; }
+  #card li::before { content: counter(step) "  "; color: #4fd8e8; white-space: pre; }
+  #card p { font: 36px Menlo, monospace; color: #4fd8e8; }
+  #play { position: absolute; z-index: 35; left: 860px; top: 384px; width: 200px; height: 200px; display: none; border-radius: 50%; background: rgba(13, 16, 23, 0.9); border: 6px solid #4fd8e8; }
+  #play::after { content: ""; position: absolute; left: 72px; top: 52px; border-style: solid; border-width: 42px 0 42px 68px; border-color: transparent transparent transparent #f2f4f8; }
+</style>
+</head>
+<body>
+<div id="screen"><div id="term"><div id="box"></div></div></div>
+<div id="bar"><div id="caption"></div><div id="keys"></div></div>
+<div id="card"></div>
+<div id="play"></div>
+<script>
+  let term;
+  const painted = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+
+  async function setUp(cols, rows) {
+    term = new Terminal({
+      cols, rows, fontFamily: "Menlo, monospace", fontSize: 19, cursorBlink: false, scrollback: 0, allowProposedApi: true, drawBoldTextInBrightColors: false,
+      theme: {
+        background: "#0d1017", foreground: "#d9dde7", cursor: "#d9dde7",
+        black: "#161b26", red: "#ff6b70", green: "#6fd68a", yellow: "#f0c45a", blue: "#6ea8ff", magenta: "#d68cf0", cyan: "#4fd8e8", white: "#d9dde7",
+        brightBlack: "#8a93a8", brightRed: "#ff8a8e", brightGreen: "#8ee6a5", brightYellow: "#ffd87a", brightBlue: "#93bfff", brightMagenta: "#e6aafa", brightCyan: "#7ee8f4", brightWhite: "#ffffff",
+      },
+    });
+    term.loadAddon(new Unicode11Addon.Unicode11Addon());
+    term.unicode.activeVersion = "11";
+    await document.fonts.load("19px Menlo");
+    term.open(document.getElementById("term"));
+    await painted();
+  }
+
+  async function write(data) {
+    await new Promise((done) => term.write(data, done));
+  }
+
+  function text() {
+    const lines = [];
+    for (let i = 0; i < term.rows; i++) lines.push(term.buffer.active.getLine(term.buffer.active.viewportY + i)?.translateToString(true) ?? "");
+    return lines.join("\n");
+  }
+
+  async function show(state) {
+    const cell = term._core._renderService.dimensions.css.cell;
+    const box = document.getElementById("box");
+    box.style.display = state.box ? "block" : "none";
+    if (state.box) {
+      box.style.left = `${state.box.x * cell.width - 4}px`;
+      box.style.top = `${state.box.y * cell.height}px`;
+      box.style.width = `${state.box.w * cell.width + 8}px`;
+      box.style.height = `${state.box.h * cell.height + 2}px`;
+    }
+    document.getElementById("caption").textContent = state.caption ?? "";
+    document.getElementById("keys").replaceChildren(...(state.keys ?? []).map((key) => Object.assign(document.createElement("kbd"), { textContent: key })));
+    const card = document.getElementById("card");
+    card.style.display = state.card ? "flex" : "none";
+    card.innerHTML = state.card ?? "";
+    document.getElementById("play").style.display = state.play ? "block" : "none";
+    await painted();
+  }
+</script>
+</body>
+</html>

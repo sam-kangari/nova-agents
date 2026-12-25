@@ -362,6 +362,19 @@ if os.environ.get("ORCH_AGENT") == "architect":
         self.assertTrue(all(e["run"] == "test-headless" for e in events))
         self.assertFalse(ws["tmux_state"].exists())
 
+    def test_a_fresh_install_without_settings_polls_quietly(self):
+        ws = self.workspace()
+        (ws["kit"] / "settings.json").unlink()
+        proc = self.start(ws)
+        heartbeat = ws["kit"] / "state/agents/codex.json"
+        self.assertTrue(wait_until(lambda: json.loads(heartbeat.read_text()).get("status") == "idle", timeout=20))
+        time.sleep(2.5)
+        proc.terminate()
+        self.assert_stopped(ws, proc)
+        shown = "".join((ws["root"] / name).read_text() for name in ("team.out", "team.err"))
+        shown += "".join(f.read_text(errors="replace") for f in (ws["kit"] / "state").rglob("*.log"))
+        self.assertNotIn("No such file", shown)
+
     def test_term_requeues_running_task_and_stops_cli_tree(self):
         ws = self.workspace()
         proc, tid = self.running(ws)
