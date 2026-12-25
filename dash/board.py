@@ -1,5 +1,7 @@
 """The kanban board and the full screen task detail."""
-from . import data, panels, ui
+from . import cards, data, panels, ui
+
+MIN_BELOW = 14  # lines the columns and feed keep under the cards
 
 
 def agents_strip(app, y, w, rows):
@@ -12,7 +14,9 @@ def agents_strip(app, y, w, rows):
         active = row["state"] in data.ACTIVE
         style = panels.who(row["name"])
         canvas.box(y, x, 5, size, "%s · %s" % (row["name"].upper(), row["role"]), style, style)
-        icon = ui.SPIN[int(app.now * 10) % len(ui.SPIN)] if active and app.motion else "●" if active else "○"
+        spin = row["live"] and app.motion
+        app.moving = app.moving or spin
+        icon = ui.SPIN[int(app.now * 10) % len(ui.SPIN)] if spin else "●" if active else "○"
         task = row["task"]
         state = "%s %s%s" % (icon, row["state"], "  " + row["elapsed"] if row["elapsed"] != "-" else "")
         canvas.put(y + 1, x + 2, state, "ok" if active else "dim", size - 4)
@@ -20,8 +24,9 @@ def agents_strip(app, y, w, rows):
         canvas.put(y + 3, x + 2, ui.clip("%s · %s" % (row["model"], row["effort"]), size - 4), style)
 
 
-def draw_columns(app, y, h, w):
+def draw_columns(app, y, h, w, rows):
     canvas = app.canvas
+    live = {r["task"]["id"] for r in rows if r["live"] and r["task"]}
     cols = data.columns(app.tasks)
     shown = range(len(cols)) if w >= 70 else [app.col]
     each = w // len(shown)
@@ -40,11 +45,17 @@ def draw_columns(app, y, h, w):
         for row, t in enumerate(items[start:start + visible], y + 1):
             mark = {"failed": "✖", "blocked": "!", "cancelled": "-", "done": "✔", "review": "◎"}.get(t["status"], " ")
             if t["status"] == "running":
-                mark = ui.SPIN[int(app.now * 10) % len(ui.SPIN)] if app.motion else "▶"
+                mark = "▶"
+                if app.motion and t["id"] in live:
+                    mark, app.moving = ui.SPIN[int(app.now * 10) % len(ui.SPIN)], True
             effort = t["effort"][:1].upper()
             if t["id"] == app.sel_id:
                 text = "%s%s %-6s %s %s" % (mark, t["id"][2:], t["to"][:6], effort, ui.one_line(t["title"]))
                 canvas.put(row, x + 1, ui.fit(text, size - 2), "sel")
+                continue
+            if app.blink(t["id"]):
+                text = "%s%s %-6s %s %s" % (mark, t["id"][2:], t["to"][:6], effort, ui.one_line(t["title"]))
+                canvas.put(row, x + 1, ui.fit(text, size - 2), panels.flash_style(app, panels.who(t["to"])))
                 continue
             bad = "err" if t["status"] in ("failed", "blocked") else 0
             canvas.put(row, x + 1, mark + t["id"][2:], bad, size - 2)
@@ -60,12 +71,16 @@ def draw(app):
     canvas.put(0, 1, "NOVA AGENTS  board", "title")
     canvas.put(0, max(22, w - 14), "%d/%d done" % (done, total), "ok")
     y = 1
-    if h >= 30 and w >= 92:
-        agents_strip(app, y, w, data.agent_rows(app.tasks, app.agents, app.now))
+    rows = app.rows()
+    layout = app.card_layout(len(rows), w, h - 2 - MIN_BELOW)
+    if layout:
+        y = cards.draw(app, y, w, rows, layout)
+    elif h >= 30 and w >= 92:
+        agents_strip(app, y, w, rows)
         y += 5
     rest = h - 1 - y
     low = rest // 2 if rest >= 14 else 0
-    draw_columns(app, y, rest - low, w)
+    draw_columns(app, y, rest - low, w, rows)
     if low:
         top = y + rest - low
         split = int(w * 0.55) if w >= 78 else w
@@ -73,9 +88,10 @@ def draw(app):
         if split != w:
             panels.detail(app, top, split, low, w - split, app.selected())
     panels.footer(app,
-                  " ←→ column  ↑↓ select  Enter inspect  n new  e edit  +/- effort  a approve  x cancel  b overview  ? keys  q quit",
-                  " ←→↑↓  Enter  n new  e edit  a approve  b overview  ? keys  q quit",
-                  " b overview  ? keys  q quit")
+                  " ←→ column  ↑↓ select  Enter inspect  n new  e edit  +/- effort  a approve  x cancel  b overview  S settings  ? keys  q quit",
+                  " ←→↑↓  Enter  n new  e edit  a approve  b overview  S settings  ? keys  q quit",
+                  " ←→↑↓  Enter  n new  e edit  b overview  S settings  ? keys  q quit",
+                  " b overview  S settings  ? keys  q quit")
 
 
 def draw_inspect(app):

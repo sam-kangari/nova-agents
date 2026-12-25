@@ -1,26 +1,25 @@
 #!/usr/bin/env bash
-# worker <codex|gemini|sonnet> [run id]
-# Polls the Nova Agents board, claims the next task for this lane, runs the
-# agent CLI headless with the task prompt, streams output to the pane and a log
-# file, watches for cancellation or timeout, and submits the result for review.
+# worker <agent-id> [run id]
+# Polls the Nova Agents board, claims the next task for this agent, runs the
+# configured CLI headless with the task prompt, streams output to the pane and
+# a log file, watches for cancellation or timeout, and submits the result for
+# review.
 # Bash 3.2 compatible (macOS default).
 
 set -u
 AGENT="${1:-}"
-case "$AGENT" in
-  codex|gemini|sonnet) ;;
-  *) echo "usage: worker codex|gemini|sonnet"; exit 1 ;;
-esac
+if [ -z "$AGENT" ]; then
+  echo "usage: worker <agent-id> [run-id]" >&2
+  exit 1
+fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export ORCH_HOME="$HERE"
 # shellcheck source=/dev/null
 source "$HERE/config.sh"
 export PATH="$HERE/bin:$PATH"
-export ORCH_AGENT="$AGENT"
 ORCH="$HERE/bin/orch"
 LOGS="$HERE/state/logs"
-PROMPT_FILE="$HERE/prompts/$AGENT.md"
 WATCH_TICK="${ORCH_WATCH_TICK:-5}"
 
 # Clear inherited CLI session variables so a worker never inherits another
@@ -41,19 +40,165 @@ scrub_agent_env() {
 }
 scrub_agent_env
 
-case "$AGENT" in
-  codex)  CMD_STR="$CODEX_CMD";  COLOR="\033[1;32m"
-          M_LOW="$CODEX_MODEL_LOW";  M_MED="$CODEX_MODEL_MEDIUM";  M_HIGH="$CODEX_MODEL_HIGH" ;;
-  gemini) CMD_STR="$GEMINI_CMD"; COLOR="\033[1;34m"
-          M_LOW="$GEMINI_MODEL_LOW"; M_MED="$GEMINI_MODEL_MEDIUM"; M_HIGH="$GEMINI_MODEL_HIGH" ;;
-  sonnet) CMD_STR="$SONNET_CMD"; COLOR="\033[38;5;208m"
-          M_LOW="$SONNET_MODEL_LOW"; M_MED="$SONNET_MODEL_MEDIUM"; M_HIGH="$SONNET_MODEL_HIGH" ;;
-esac
-MODEL_MAP="low=$M_LOW,medium=$M_MED,high=$M_HIGH"
-DEFAULT_MODEL="$M_MED"
+AGENT_TYPE=""
+AGENT_ROLE="builder"
+AGENT_ENABLED=0
+CMD_STR=""
+BIN=""
+M_LOW=""
+M_MED=""
+M_HIGH=""
+DEFAULT_MODEL=""
+MODEL_MAP=""
+MODELS_BANNER=""
+POLL_SEC="${ORCH_POLL:-4}"
+TIMEOUT_MIN="${ORCH_TASK_TIMEOUT_MIN:-45}"
 
-read -r -a CMD <<< "$CMD_STR"
-BIN="${CMD[0]}"
+refresh_agent() {
+  local raw parsed id kind role enabled cmd bin
+  raw="$("$ORCH" agent show "$AGENT" --json 2>/dev/null)" || return 1
+  parsed="$(printf '%s' "$raw" | python3 -c '
+import json, re, sys
+expected = sys.argv[1]
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+if not isinstance(d, dict):
+    sys.exit(1)
+aid = d.get("id")
+if aid != expected or not isinstance(aid, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,15}", aid):
+    sys.exit(1)
+def clean(v):
+    return str(v or "").replace("\r", " ").replace("\n", " ")
+print(aid)
+print(clean(d.get("type")))
+print(clean(d.get("role") or "builder"))
+print("1" if d.get("enabled") else "0")
+print(clean(d.get("command")))
+print(clean(d.get("bin")))
+' "$AGENT")" || return 1
+  {
+    IFS= read -r id
+    IFS= read -r kind
+    IFS= read -r role
+    IFS= read -r enabled
+    IFS= read -r cmd
+    IFS= read -r bin
+  } <<EOF
+$parsed
+EOF
+  [ "$id" = "$AGENT" ] || return 1
+  AGENT_TYPE="$kind"
+  AGENT_ROLE="${role:-builder}"
+  AGENT_ENABLED="${enabled:-0}"
+  CMD_STR="$cmd"
+  BIN="$bin"
+  return 0
+}
+
+refresh_config() {
+  local raw parsed poll timeout
+  raw="$("$ORCH" config --json 2>/dev/null)" || return 0
+  parsed="$(printf '%s' "$raw" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+if not isinstance(d, dict):
+    sys.exit(1)
+poll = (d.get("worker.poll") or {}).get("value")
+timeout = (d.get("worker.timeout_min") or {}).get("value")
+print(poll if isinstance(poll, int) and not isinstance(poll, bool) and poll >= 1 else "")
+print(timeout if isinstance(timeout, int) and not isinstance(timeout, bool) and timeout >= 0 else "")
+' 2>/dev/null)" || return 0
+  {
+    IFS= read -r poll
+    IFS= read -r timeout
+  } <<EOF
+$parsed
+EOF
+  [ -n "$poll" ] && POLL_SEC="$poll"
+  [ -n "$timeout" ] && TIMEOUT_MIN="$timeout"
+  return 0
+}
+
+refresh_models() {
+  local raw parsed low med high banner_line
+  raw="$("$ORCH" model --json 2>/dev/null)" || return 0
+  parsed="$(printf '%s' "$raw" | python3 -c '
+import json, sys
+lane = sys.argv[1]
+try:
+    cells = json.load(sys.stdin).get(lane) or {}
+except Exception:
+    cells = {}
+vals = {}
+parts = []
+any_model = False
+for tier in ("low", "medium", "high"):
+    cell = cells.get(tier) or {}
+    model = cell.get("model")
+    if not isinstance(model, str) or not model or model == "default":
+        vals[tier] = ""
+        parts.append("%s -" % tier)
+    else:
+        any_model = True
+        vals[tier] = model
+        tag = " (settings)" if cell.get("source") == "settings" else ""
+        parts.append("%s %s%s" % (tier, model, tag))
+print(vals["low"])
+print(vals["medium"])
+print(vals["high"])
+print(" · ".join(parts) if any_model else "none")
+' "$AGENT" 2>/dev/null)" || return 0
+  {
+    IFS= read -r low
+    IFS= read -r med
+    IFS= read -r high
+    IFS= read -r banner_line
+  } <<EOF
+$parsed
+EOF
+  M_LOW="$low"
+  M_MED="$med"
+  M_HIGH="$high"
+  DEFAULT_MODEL="$M_MED"
+  if [ -n "$M_LOW" ] || [ -n "$M_MED" ] || [ -n "$M_HIGH" ]; then
+    MODEL_MAP="low=$M_LOW,medium=$M_MED,high=$M_HIGH"
+  else
+    MODEL_MAP=""
+  fi
+  MODELS_BANNER="${banner_line:-none}"
+  return 0
+}
+
+pick_color() {
+  local code
+  code="$("$ORCH" agent --json 2>/dev/null | python3 -c '
+import json, sys
+target = sys.argv[1]
+palette = ("1;32", "1;34", "38;5;208", "1;36", "38;5;141", "38;5;220", "38;5;117", "38;5;210")
+try:
+    rows = json.load(sys.stdin)
+    ids = [r.get("id") for r in rows if isinstance(r, dict)]
+    print(palette[ids.index(target)] if target in ids else "1;37")
+except Exception:
+    print("1;37")
+' "$AGENT" 2>/dev/null)"
+  printf '\033[%sm' "${code:-1;37}"
+}
+
+if ! refresh_agent; then
+  echo "worker: unknown agent '$AGENT'" >&2
+  exit 1
+fi
+export ORCH_AGENT="$AGENT"
+
+refresh_config
+refresh_models
+COLOR="$(pick_color)"
 RESET="\033[0m"; DIM="\033[2m"; YEL="\033[1;33m"; RED="\033[1;31m"
 
 "$ORCH" init >/dev/null
@@ -91,35 +236,24 @@ except Exception:
 ' "$HERE/state/tasks/$1.json"
 }
 
-lane_banner_models() {
-  "$ORCH" model --json 2>/dev/null | python3 -c '
-import json, sys
-lane = sys.argv[1]
-fallbacks = {"low": sys.argv[2], "medium": sys.argv[3], "high": sys.argv[4]}
-try:
-    cells = json.load(sys.stdin).get(lane) or {}
-except Exception:
-    cells = {}
-parts = []
-for tier in ("low", "medium", "high"):
-    cell = cells.get(tier) or {}
-    model = cell.get("model") or fallbacks[tier]
-    tag = " (settings)" if cell.get("source") == "settings" else ""
-    parts.append("%s %s%s" % (tier, model, tag))
-print(" · ".join(parts))
-' "$AGENT" "$M_LOW" "$M_MED" "$M_HIGH"
+send_idle_hb() {
+  if [ -n "$DEFAULT_MODEL" ]; then
+    "$ORCH" hb "$AGENT" --status idle --pid $$ --model "$DEFAULT_MODEL" --note "waiting for tasks" >/dev/null
+  else
+    "$ORCH" hb "$AGENT" --status idle --pid $$ --note "waiting for tasks" >/dev/null
+  fi
 }
 
-idle_model() {
-  "$ORCH" model --json 2>/dev/null | python3 -c '
-import json, sys
-lane, fallback = sys.argv[1], sys.argv[2]
-try:
-    model = ((json.load(sys.stdin).get(lane) or {}).get("medium") or {}).get("model")
-    print(model if model and model != "default" else fallback)
-except Exception:
-    print(fallback)
-' "$AGENT" "$DEFAULT_MODEL"
+send_off_hb() {
+  "$ORCH" hb "$AGENT" --status off --pid $$ --note "disabled" >/dev/null
+}
+
+send_working_hb() {
+  if [ -n "$MODEL" ]; then
+    "$ORCH" hb "$AGENT" --status working --task "$TID" --pid $$ --model "$MODEL" --effort "$RUN_EFFORT" --note "$TITLE" >/dev/null
+  else
+    "$ORCH" hb "$AGENT" --status working --task "$TID" --pid $$ --effort "$RUN_EFFORT" --note "$TITLE" >/dev/null
+  fi
 }
 
 CURRENT=""
@@ -141,17 +275,16 @@ cleanup() {
 trap cleanup INT TERM HUP
 
 banner() {
-  local models_line
-  models_line="$(lane_banner_models)"
   clear 2>/dev/null || true
-  printf "${COLOR}┌─ %s worker ───────────────────────────────${RESET}\n" "$(echo "$AGENT" | tr '[:lower:]' '[:upper:]')"
+  printf "${COLOR}┌─ %s worker (%s) ─────────────────────────${RESET}\n" "$(echo "$AGENT" | tr '[:lower:]' '[:upper:]')" "$AGENT_ROLE"
+  printf "${COLOR}│${RESET} type  : %s\n" "$AGENT_TYPE"
   printf "${COLOR}│${RESET} cmd   : %s\n" "$CMD_STR"
-  printf "${COLOR}│${RESET} models: %s\n" "${models_line:-low $M_LOW · medium $M_MED · high $M_HIGH}"
+  printf "${COLOR}│${RESET} models: %s\n" "${MODELS_BANNER:-none}"
   printf "${COLOR}│${RESET} root  : %s\n" "$ORCH_PROJECT_ROOT"
   printf "${COLOR}└──────────────────────────────────────────────${RESET}\n"
 }
 
-if ! command -v "$BIN" >/dev/null 2>&1; then
+if [ "$AGENT_ENABLED" -eq 1 ] && [ -n "$BIN" ] && ! command -v "$BIN" >/dev/null 2>&1; then
   banner
   printf "${RED}'%s' not found on PATH.${RESET} Install it, log in, then press Enter to retry.\n" "$BIN"
   "$ORCH" hb "$AGENT" --status offline --note "$BIN not installed" >/dev/null
@@ -160,9 +293,19 @@ if ! command -v "$BIN" >/dev/null 2>&1; then
 fi
 
 build_prompt() {
-  local tid="$1" out="$2"
+  local tid="$1" out="$2" specific="$HERE/prompts/$AGENT.md" generic="$HERE/prompts/worker.md"
   {
-    [ -f "$PROMPT_FILE" ] && cat "$PROMPT_FILE"
+    if [ -f "$specific" ]; then
+      cat "$specific"
+    elif [ -f "$generic" ]; then
+      python3 -c '
+import re, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(errors="replace")
+repl = {"agent": sys.argv[2], "role": sys.argv[3]}
+sys.stdout.write(re.sub(r"\{(agent|role)\}", lambda m: repl[m.group(1)], text))
+' "$generic" "$AGENT" "$AGENT_ROLE"
+    fi
     echo
     echo "---"
     echo "# YOUR TASK ($tid)"
@@ -205,23 +348,73 @@ PY
 }
 
 banner
-IDLE_MODEL="$(idle_model)"
-"$ORCH" hb "$AGENT" --status idle --pid $$ --model "$IDLE_MODEL" --note "waiting for tasks" >/dev/null
-printf "${DIM}waiting for tasks... (Ctrl-C to stop)${RESET}\n"
+WAS_DISABLED=0
+if [ "$AGENT_ENABLED" -ne 1 ]; then
+  WAS_DISABLED=1
+  send_off_hb
+  printf "${YEL}%s is off (disabled); waiting until enabled...${RESET}\n" "$AGENT"
+else
+  send_idle_hb
+  printf "${DIM}waiting for tasks... (Ctrl-C to stop)${RESET}\n"
+fi
 
-IDLE_TICK=0
+# Settings are only read again when the file changes, so idle polling stays cheap.
+settings_stamp() { cksum < "$HERE/settings.json" 2>/dev/null || echo none; }
+STAMP=""
+BEAT=$SECONDS
+beat_due() { [ $((SECONDS - BEAT + POLL_SEC)) -ge 24 ]; }
+
 while true; do
-  CLAIM_JSON="$("$ORCH" claim "$AGENT" --json --model "$DEFAULT_MODEL" --model-map "$MODEL_MAP" 2>/dev/null)"
-  if [ -z "$CLAIM_JSON" ]; then
-    IDLE_TICK=$((IDLE_TICK + 1))
-    if [ $((IDLE_TICK % 5)) -eq 0 ]; then
-      IDLE_MODEL="$(idle_model)"
-      "$ORCH" hb "$AGENT" --status idle --pid $$ --model "$IDLE_MODEL" --note "waiting for tasks" >/dev/null
+  NEW_STAMP="$(settings_stamp)"
+  if [ "$NEW_STAMP" != "$STAMP" ]; then
+    STAMP="$NEW_STAMP"
+    if ! refresh_agent; then
+      AGENT_ENABLED=0
+      STAMP=""
     fi
-    nap "$ORCH_POLL"
+    refresh_config
+    refresh_models
+  fi
+
+  if [ "$AGENT_ENABLED" -ne 1 ]; then
+    if [ "$WAS_DISABLED" -ne 1 ]; then
+      WAS_DISABLED=1
+      BEAT=$SECONDS
+      printf "\n${YEL}%s is off (disabled); waiting until enabled...${RESET}\n" "$AGENT"
+      send_off_hb
+    elif beat_due; then
+      BEAT=$SECONDS
+      send_off_hb
+    fi
+    nap "$POLL_SEC"
     continue
   fi
-  IDLE_TICK=0
+
+  if [ "$WAS_DISABLED" -eq 1 ]; then
+    WAS_DISABLED=0
+    BEAT=$SECONDS
+    printf "\n${COLOR}%s enabled; resuming...${RESET}\n" "$AGENT"
+    send_idle_hb
+  fi
+
+  CLAIM_ARGS=(claim "$AGENT" --json)
+  [ -n "$DEFAULT_MODEL" ] && CLAIM_ARGS+=(--model "$DEFAULT_MODEL")
+  [ -n "$MODEL_MAP" ] && CLAIM_ARGS+=(--model-map "$MODEL_MAP")
+  CLAIM_JSON="$("$ORCH" "${CLAIM_ARGS[@]}" 2>/dev/null)"
+  if [ -z "$CLAIM_JSON" ]; then
+    if beat_due; then
+      BEAT=$SECONDS
+      send_idle_hb
+    fi
+    nap "$POLL_SEC"
+    continue
+  fi
+  BEAT=$SECONDS
+
+  # Re-read agent command, models, and worker config for this task.
+  refresh_agent || true
+  refresh_models
+  refresh_config
 
   PARSED="$(printf '%s' "$CLAIM_JSON" | python3 -c '
 import json, sys
@@ -259,18 +452,10 @@ for val in (
 $PARSED
 EOF
 
-  [ -n "$TID" ] || { nap "$ORCH_POLL"; continue; }
+  [ -n "$TID" ] || { nap "$POLL_SEC"; continue; }
   CURRENT="$TID"
   [ -n "$MODEL" ] || MODEL="$DEFAULT_MODEL"
   [ -n "$RUN_EFFORT" ] || RUN_EFFORT="${EFFORT:-medium}"
-
-  RUN_STR="${CMD_STR//\{model\}/$MODEL}"
-  if [ "$AGENT" = "sonnet" ] && [ "$RUN_EFFORT" = "none" ]; then
-    RUN_STR="${RUN_STR// --effort \{effort\}/}"
-    RUN_STR="${RUN_STR//--effort \{effort\} /}"
-  fi
-  RUN_STR="${RUN_STR//\{effort\}/$RUN_EFFORT}"
-  read -r -a CMD <<< "$RUN_STR"
 
   WORKDIR="$ORCH_PROJECT_ROOT"
   [ -n "$SUBDIR" ] && WORKDIR="$ORCH_PROJECT_ROOT/$SUBDIR"
@@ -281,8 +466,8 @@ EOF
       printf "\n${YEL}■ %s is no longer running; skipped block${RESET}\n" "$TID"
     fi
     CURRENT=""
-    IDLE_MODEL="$(idle_model)"
-    "$ORCH" hb "$AGENT" --status idle --pid $$ --model "$IDLE_MODEL" --note "waiting for tasks" >/dev/null
+    refresh_models
+    send_idle_hb
     continue
   fi
 
@@ -291,26 +476,72 @@ EOF
   RESULT_TMP="$LOGS/$TID.result.md"
   build_prompt "$TID" "$PROMPT_TMP"
 
-  MODEL_LABEL="$MODEL"
+  MODEL_LABEL="${MODEL:--}"
   [ -n "$MODEL_OVERRIDE" ] && MODEL_LABEL="$MODEL (override)"
   printf "\n${COLOR}▶ %s${RESET} %s\n${DIM}  %s · %s effort, in %s${RESET}\n\n" \
     "$TID" "$TITLE" "$MODEL_LABEL" "$RUN_EFFORT" "$WORKDIR"
-  "$ORCH" hb "$AGENT" --status working --task "$TID" --pid $$ --model "$MODEL" --effort "$RUN_EFFORT" --note "$TITLE" >/dev/null
+  send_working_hb
   echo "=== $TID $(date '+%F %T') $AGENT $MODEL $RUN_EFFORT ===" > "$LOG"
 
   START=$(date +%s)
   (
     cd "$WORKDIR" && exec python3 -c '
 import os, sys
+from pathlib import Path
+
+cmd_str, agent_type, model, effort, prompt_path, claude_stream = sys.argv[1:7]
+tokens = cmd_str.split()
+if not tokens:
+    sys.stderr.write("worker: empty agent command\n")
+    sys.exit(1)
+
+if agent_type == "claude" and effort == "none":
+    filtered = []
+    i = 0
+    while i < len(tokens):
+        if tokens[i] == "--effort" and i + 1 < len(tokens) and tokens[i + 1] == "{effort}":
+            i += 2
+            continue
+        if tokens[i] == "--effort={effort}":
+            i += 1
+            continue
+        filtered.append(tokens[i])
+        i += 1
+    tokens = filtered
+
+has_prompt_file = any("{prompt_file}" in tok for tok in tokens)
+argv = []
+for tok in tokens:
+    tok = tok.replace("{model}", model)
+    tok = tok.replace("{effort}", effort)
+    tok = tok.replace("{prompt_file}", prompt_path)
+    argv.append(tok)
+
+if agent_type == "claude":
+    has_output_format = any(
+        tok == "--output-format" or tok.startswith("--output-format=")
+        for tok in argv
+    )
+    if not has_output_format:
+        argv.extend(["--output-format", "stream-json"])
+        if "--verbose" not in argv:
+            argv.append("--verbose")
+        argv = [claude_stream] + argv
+
+if not has_prompt_file:
+    argv.append(Path(prompt_path).read_text(errors="replace"))
+
 os.setpgrp()
-os.execvp(sys.argv[1], sys.argv[1:])
-' "${CMD[@]}" "$(cat "$PROMPT_TMP")"
+try:
+    os.execvp(argv[0], argv)
+except FileNotFoundError:
+    sys.stderr.write("worker: command not found: %s\n" % argv[0])
+    sys.exit(127)
+' "$CMD_STR" "$AGENT_TYPE" "$MODEL" "$RUN_EFFORT" "$PROMPT_TMP" "$HERE/bin/claude-stream"
   ) >> "$LOG" 2>&1 < /dev/null &
   RUN_PID=$!
   tail -n +2 -f "$LOG" &
   TAIL_PID=$!
-  # claude -p prints only when it finishes, so show it is alive
-  [ "$AGENT" = "sonnet" ] && printf "${DIM}  (Claude prints its output when the task is done)${RESET}\n"
 
   KILLED=0
   STOPPED_STATUS=""
@@ -328,8 +559,8 @@ os.execvp(sys.argv[1], sys.argv[1:])
           break
         fi
         ELAPSED=$((NOW - START))
-        "$ORCH" hb "$AGENT" --status working --task "$TID" --pid $$ --model "$MODEL" --effort "$RUN_EFFORT" --note "$TITLE" >/dev/null
-        if [ "$ORCH_TASK_TIMEOUT_MIN" -gt 0 ] && [ "$ELAPSED" -gt $((ORCH_TASK_TIMEOUT_MIN * 60)) ]; then
+        send_working_hb
+        if [ "$TIMEOUT_MIN" -gt 0 ] && [ "$ELAPSED" -gt $((TIMEOUT_MIN * 60)) ]; then
           stop_run "$RUN_PID"
           KILLED=1
           break
@@ -349,7 +580,7 @@ os.execvp(sys.argv[1], sys.argv[1:])
     TAIL_PID=""
     extract_result "$LOG" "$RESULT_TMP" "$PROMPT_TMP"
     if [ "$KILLED" -eq 1 ]; then
-      { echo "TIMEOUT after ${ORCH_TASK_TIMEOUT_MIN}m"; cat "$RESULT_TMP"; } > "$RESULT_TMP.2"
+      { echo "TIMEOUT after ${TIMEOUT_MIN}m"; cat "$RESULT_TMP"; } > "$RESULT_TMP.2"
       mv "$RESULT_TMP.2" "$RESULT_TMP"
       "$ORCH" fail "$TID" --from "$AGENT" --result-file "$RESULT_TMP" >/dev/null
       SRC=$?
@@ -377,7 +608,13 @@ os.execvp(sys.argv[1], sys.argv[1:])
     fi
   fi
   CURRENT=""
-  IDLE_MODEL="$(idle_model)"
-  "$ORCH" hb "$AGENT" --status idle --pid $$ --model "$IDLE_MODEL" --note "waiting for tasks" >/dev/null
-  printf "${DIM}waiting for tasks...${RESET}\n"
+  refresh_models
+  if refresh_agent && [ "$AGENT_ENABLED" -eq 1 ]; then
+    send_idle_hb
+    printf "${DIM}waiting for tasks...${RESET}\n"
+  else
+    WAS_DISABLED=1
+    printf "\n${YEL}%s is off (disabled); waiting until enabled...${RESET}\n" "$AGENT"
+    send_off_hb
+  fi
 done

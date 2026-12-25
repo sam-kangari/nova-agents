@@ -4,6 +4,9 @@ import re
 import unicodedata
 
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+# (256 colour code, fallback) for agents added by the user
+AGENT_PALETTE = ((80, curses.COLOR_CYAN), (141, curses.COLOR_MAGENTA), (211, curses.COLOR_WHITE),
+                 (149, curses.COLOR_GREEN), (180, curses.COLOR_YELLOW), (75, curses.COLOR_BLUE))
 
 _ESCAPES = re.compile(
     r"\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?"          # OSC (titles, links, clipboard)
@@ -114,6 +117,8 @@ class Theme:
                    ("red", curses.COLOR_RED, -1), ("magenta", curses.COLOR_MAGENTA, -1),
                    ("white", curses.COLOR_WHITE, -1), ("grey", grey, -1), ("orange", orange, -1),
                    ("onc", curses.COLOR_BLACK, curses.COLOR_CYAN)]
+        palette += [("agent%d" % i, rich if curses.COLORS >= 256 else basic, -1)
+                    for i, (rich, basic) in enumerate(AGENT_PALETTE)]
         pair = {}
         for number, (name, fg, bg) in enumerate(palette, 1):
             curses.init_pair(number, fg, bg)
@@ -126,6 +131,7 @@ class Theme:
             "border": pair["cyan"], "ok": pair["green"], "warn": pair["yellow"], "err": pair["red"],
             "sel": pair["onc"] | bold, "glint": pair["white"] | bold,
         }
+        self.styles.update({"agent%d" % i: pair["agent%d" % i] | bold for i in range(len(AGENT_PALETTE))})
 
     def attr(self, style):
         if not isinstance(style, str):

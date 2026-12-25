@@ -3,10 +3,11 @@ import curses
 import os
 import time
 
-from . import actions, board, data, overview, screens, ui
+from . import actions, board, cards, data, overview, screens, settings, ui
 from .forms import ENTER, ESC
 
 SETTLE = 0.5  # seconds after the selection moves by itself during which actions are ignored
+FLASH = 2.0   # seconds a task blinks after its status changes
 TASK_KEYS = ("e", "+", "=", "-", "a", "R", "r", "x", "D")
 UP, DOWN = (curses.KEY_UP, "k"), (curses.KEY_DOWN, "j")
 LEFT, RIGHT = (curses.KEY_LEFT, "h"), (curses.KEY_RIGHT, "l")
@@ -22,7 +23,7 @@ class App:
         self.now = clock()
         root = os.environ.get("ORCH_PROJECT_ROOT") or ""
         self.project = ui.one_line(os.path.basename(root.rstrip("/")))
-        self.view = "overview"   # overview | board | models | stats | help
+        self.view = "overview"   # overview | board | models | stats | settings | help
         self.back = "overview"
         self.inspect = self.log_view = False
         self.modal = None
@@ -37,7 +38,19 @@ class App:
         self.models, self.stats, self.stats_at = {}, {}, 0.0
         self.removed = []
         self.messages_only = False
-        self.motion = os.environ.get("ORCH_DASH_MOTION", "1") != "0"
+        self.motion, self.agent_view = True, "cards"  # until the options are read
+        self.config = {}         # the options as last read
+        self.registry, self.registry_error = {}, ""  # agents by id, from orch
+        self.stamp, self.asked_at = None, 0.0
+        self.tests = {}          # agent id -> the latest "orch agent test"
+        self.setting, self.setting_at, self.settings_top = None, 0, 0  # settings screen cursor
+        self.announce_view = False
+        self.moving = False      # set by draw() when something on screen is animating
+        self.statuses = None     # task id -> status at the last read
+        self.changed = {}        # task id -> when its status changed
+        self.shown = {}          # progress bar -> (fraction on screen, when)
+        self.output = {}         # running task id -> when its log last grew
+        self.settings = {}
         self.flash, self.flash_at, self.flash_error = "", 0.0, False
         self.quit = False
         self.tasks, self.by_id, self.agents, self.events = [], {}, {}, []
@@ -49,10 +62,22 @@ class App:
         self.now = self.clock()
         self.tasks = self.store.tasks()
         self.by_id = {t["id"]: t for t in self.tasks}
-        self.agents = self.store.agents()
+        self.settings = self.store.settings()
+        actions.refresh(self)
+        self.agents = self.store.agents(self.registry)
         self.events = self.store.events()
+        self.output = {t["id"]: self.store.log_mtime(t["id"]) for t in self.tasks if t["status"] == "running"}
+        self.track()
         self.loaded_at = self.now
         self.sync()
+
+    def track(self):
+        """Remember which tasks changed status just now."""
+        seen = {t["id"]: t["status"] for t in self.tasks}
+        if self.statuses is not None:
+            self.changed.update((tid, self.now) for tid, status in seen.items() if self.statuses.get(tid) != status)
+        self.changed = {tid: at for tid, at in self.changed.items() if tid in seen and self.now - at < FLASH}
+        self.statuses = seen
 
     def tick(self):
         self.now = self.clock()
@@ -63,7 +88,7 @@ class App:
 
     @property
     def on_board(self):
-        return (self.back if self.view in ("models", "stats", "help") else self.view) == "board"
+        return (self.back if self.view in ("models", "stats", "settings", "help") else self.view) == "board"
 
     def lists(self):
         return data.columns(self.tasks) if self.on_board else data.groups(self.tasks)
@@ -124,15 +149,51 @@ class App:
     def say(self, text, error=False):
         self.flash, self.flash_at, self.flash_error = text, self.clock(), error
 
+    # ------------------------------------------------------ agents and motion
+    @property
+    def lanes(self):
+        return list(self.registry)
+
+    def rows(self):
+        return data.agent_rows(self.tasks, self.agents, self.now, lanes=self.registry)
+
+    def card_layout(self, count, w, room):
+        """Where the agent cards go, or None for the table."""
+        layout = cards.plan(count, w, room) if self.agent_view == "cards" else None
+        if self.announce_view and self.agent_view == "cards" and not layout:
+            self.say("cards do not fit this window, showing the table")
+        self.announce_view = False
+        return layout
+
+    def blink(self, tid):
+        """None unless the task just changed; then whether to highlight it now."""
+        at = self.changed.get(tid)
+        if not self.motion or at is None or self.now - at >= FLASH:
+            return None
+        self.moving = True
+        return int((self.now - at) * 5) % 2 == 0
+
+    def ease(self, key, target, still=False):
+        """The fraction to draw for a progress bar on its way to target."""
+        value, at = self.shown.get(key, (target, self.now))
+        if still or not self.motion:
+            value = target
+        else:
+            value += (target - value) * (1 - 0.82 ** (min(0.1, max(0.0, self.now - at)) * 12))
+            if abs(target - value) < 0.004:
+                value = target
+        self.shown[key] = (value, self.now)
+        if value != target:
+            self.moving = True
+        return value
+
     def animating(self):
-        if not self.motion:
-            return False
-        return any(t["status"] == "running" for t in self.tasks) or (
-            bool(self.events) and self.now - self.events[-1]["ts"] < 3)
+        return self.motion and self.moving
 
     # ------------------------------------------------------ drawing
     def draw(self):
         self.canvas.scr.erase()
+        self.moving = False
         h, w = self.canvas.size()
         if h < 10 or w < 36:
             self.canvas.put(0, 0, "Nova Agents", "title")
@@ -145,6 +206,8 @@ class App:
                 screens.draw_stats(self)
             elif self.view == "help":
                 screens.draw_help(self)
+            elif self.view == "settings":
+                settings.draw(self)
             elif self.inspect:
                 board.draw_inspect(self)
             elif self.view == "board":
@@ -170,14 +233,17 @@ class App:
         if key in ("q", "Q", "\x03"):
             self.quit = True
         elif key == "m":
-            self.motion = not self.motion
-            self.say("motion " + ("on" if self.motion else "off"))
+            self.toggle_motion()
+        elif key == "c":
+            self.toggle_cards()
         elif key == "?":
             self.open("help")
         elif key == "M":
             self.open("models")
         elif key == "s":
             self.open("stats")
+        elif key == "S":
+            self.open("settings")
         elif self.view == "help":
             if key == ESC:
                 self.close()
@@ -192,8 +258,20 @@ class App:
                 actions.load_stats(self)
         elif self.view == "models":
             self.models_key(key)
+        elif self.view == "settings":
+            settings.key(self, key)
         else:
             self.tasks_key(key)
+
+    def toggle_motion(self):
+        self.motion = not self.motion
+        value = "on" if self.motion else "off"
+        actions.save_choice(self, "dashboard.motion", value, "motion " + value)
+
+    def toggle_cards(self):
+        self.agent_view = "table" if self.agent_view == "cards" else "cards"
+        self.announce_view = True
+        actions.save_choice(self, "dashboard.agents", self.agent_view, "agents: " + self.agent_view)
 
     def open(self, view):
         if self.view == view:
@@ -207,6 +285,8 @@ class App:
             actions.load_models(self)
         elif view == "stats":
             actions.load_stats(self)
+        elif view == "settings":
+            settings.enter(self)
 
     def close(self):
         self.view, self.scroll = self.back, 0
@@ -214,7 +294,8 @@ class App:
 
     def models_key(self, key):
         row, col = self.cursor
-        lanes = data.workers()
+        lanes = self.lanes
+        row = min(row, len(lanes))
         if key == ESC:
             self.close()
         elif key in UP:

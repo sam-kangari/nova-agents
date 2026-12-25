@@ -20,18 +20,23 @@ class Orch:
         self.home = str(home)
         self.path = os.path.join(self.home, "bin", "orch")
 
-    def __call__(self, args):
-        """(ok, text). Argument list only, never a shell."""
+    def raw(self, args, timeout=15):
+        """(exit code, stdout, stderr). Argument list only, never a shell."""
         env = dict(os.environ, ORCH_HOME=self.home, ORCH_AGENT="user")
         try:
             r = subprocess.run([self.path] + args, capture_output=True, encoding="utf-8", errors="replace",
-                               env=env, timeout=15, stdin=subprocess.DEVNULL)
+                               env=env, timeout=timeout, stdin=subprocess.DEVNULL)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            return False, "orch: %s" % error
-        if r.returncode:
-            lines = [l for l in (r.stderr or r.stdout).split("\n") if l.strip()]
-            return False, lines[-1] if lines else "orch failed (exit %d)" % r.returncode
-        return True, r.stdout.strip()
+            return None, "", "orch: %s" % error
+        return r.returncode, r.stdout, r.stderr
+
+    def __call__(self, args):
+        """(ok, text)."""
+        code, out, err = self.raw(args)
+        if code != 0:
+            lines = [l for l in (err or out).split("\n") if l.strip()]
+            return False, lines[-1] if lines else "orch failed (exit %s)" % code
+        return True, out.strip()
 
 
 def opt(flag, value):
@@ -50,8 +55,8 @@ def running_note(task):
     return "%s is running: cancel it first (x), then edit" % task["id"]
 
 
-def _lanes():
-    return data.workers() + [data.ARCHITECT, "any"]
+def _lanes(app):
+    return app.lanes + [data.ARCHITECT, "any"]
 
 
 def _model_error(value):
@@ -71,11 +76,12 @@ def _with_body(args, body, call):
         os.unlink(path)
 
 
-def _task_fields(task):
+def _task_fields(app, task):
     efforts = list(data.TASK_EFFORTS)
+    first = next((n for n, a in app.registry.items() if a["enabled"]), data.ARCHITECT)
     return [
         Field("title", "title", task.get("title", "")),
-        Field("to", "lane", task.get("to") or data.workers()[0], "choice", _lanes()),
+        Field("to", "lane", task.get("to") or first, "choice", _lanes(app)),
         Field("priority", "priority", str(task.get("priority", 2)), "choice", ["1", "2", "3"],
               "1 high, 2 normal, 3 low"),
         Field("effort", "effort", task.get("effort", "medium"), "choice", efforts),
@@ -110,7 +116,7 @@ def new_task(app):
         if text in app.by_id:
             app.select(text)
 
-    app.modal = Form("New task", _task_fields({}), submit, edit_text=app.edit_text)
+    app.modal = Form("New task", _task_fields(app, {}), submit, edit_text=app.edit_text)
 
 
 def edit_task(app, task):
@@ -142,7 +148,7 @@ def edit_task(app, task):
         app.say("saved " + tid)
         app.reload()
 
-    app.modal = Form("Edit %s (%s)" % (tid, task["status"]), _task_fields(task), submit, edit_text=app.edit_text)
+    app.modal = Form("Edit %s (%s)" % (tid, task["status"]), _task_fields(app, task), submit, edit_text=app.edit_text)
 
 
 def step_effort(app, task, step):
@@ -247,19 +253,58 @@ def undo(app):
             app.select(tid)
 
 
-# ---------------------------------------------------------------- models
+# ---------------------------------------------------------------- agents and options
 
-def _query(app, args):
+def _query(app, args, kind=dict):
     ok, text = app.orch(args)
     if ok:
         try:
             value = json.loads(text)
         except ValueError:
             return None, "orch %s: unreadable reply" % args[0]
-        if isinstance(value, dict):
+        if isinstance(value, kind):
             return value, ""
         return None, "orch %s: unexpected reply" % args[0]
     return None, text
+
+
+def refresh(app):
+    """Ask orch for the agents and options, only when the files behind them change."""
+    stamp = app.store.stamp()
+    changed = stamp != app.stamp
+    if not changed and not (app.registry_error and app.now - app.asked_at >= 5):
+        return
+    app.stamp, app.asked_at = stamp, app.now
+    listing, error = _query(app, ["agent", "--json"], list)
+    agents = data.from_listing(listing)
+    app.registry = agents or data.roster(app.settings)
+    app.registry_error = "" if agents else error or "orch agent: no agents listed"
+    config, _ = _query(app, ["config", "--json"])
+    values = data.local_config(app.settings)
+    for key in values:
+        cell = (config or {}).get(key)
+        if isinstance(cell, dict) and "value" in cell:
+            values[key] = cell["value"]
+    apply_config(app, values)
+    if changed and app.view in ("models", "settings"):
+        load_models(app)
+
+
+def apply_config(app, values):
+    """Take over options that changed. A choice that could not be saved stays on screen."""
+    for name, key in (("motion", "dashboard.motion"), ("agent_view", "dashboard.agents")):
+        if values[key] != app.config.get(key):
+            setattr(app, name, values[key])
+    app.config = values
+
+
+def save_choice(app, key, value, done):
+    ok, text = app.orch(["config", key, value])
+    app.say(done if ok else "%s, not saved: %s" % (done, text), error=not ok)
+    app.reload()
+
+
+# ---------------------------------------------------------------- models
 
 
 def load_models(app):

@@ -17,15 +17,30 @@ Nova Agents coordinates a lead agent and multiple headless builder workers using
 +--------------------------------------------------+
 ```
 
+`start.sh` queries `orch agent --json` and opens one worker pane per enabled agent under the dashboard. Up to 4 enabled workers share a single row; 5 to 8 workers split across two rows. `stop_workers` builds its process-matching pattern dynamically from the registered agent IDs so `nova-agents kill` and `nova-agents restart` stop all workers cleanly.
+
 Window and pane metadata are stored in `tmux` user options (`@orch_id`, `@orch_run`, `@orch_win`, `@orch_role`, `@title`). That lets `start.sh` and `orch nudge` locate panes accurately even if you rename windows or move them across sessions.
 
 ## Architect identity and playbook
 
 - The lead agent's board ID is always `architect`, regardless of whether it runs `claude`, `codex`, or `gemini` (`agy`).
-- Worker lanes keep their own IDs: `codex`, `gemini`, and `sonnet`. Keeping `architect` separate allows running Codex as the architect alongside the `codex` worker lane without colliding on claims or heartbeats.
+- Worker lanes keep their own IDs (`codex`, `gemini`, `sonnet`, plus any added agents). Keeping `architect` separate allows running Codex as the architect alongside the `codex` worker lane without colliding on claims or heartbeats.
 - `claude` remains accepted everywhere as an alias for `architect` (`--to claude`, `inbox claude`, `hb claude`, `--from claude`, `ORCH_AGENT=claude`) and is normalized on write. Legacy records using `claude` are read as `architect`.
 - The single source of truth for the lead playbook is `claude/skills/orchestrator/SKILL.md`. Claude receives it as a skill in `.claude/skills/orchestrator/SKILL.md`; `bin/architect` instructs Codex and Gemini architects to read that file before acting.
 - `bin/architect` exports `ORCH_AGENT=architect`, sends heartbeats with `provider`, `model`, and `effort`, and handles exit behavior: if the architect exits cleanly (`0`) with no `running` tasks, the team closes automatically; otherwise it prompts before closing and requeues interrupted tasks.
+
+## Agent registry
+
+`bin/orch` is the single authority for the worker registry (`agent_registry()`):
+
+1. **Built-in lanes**: `codex` (type `codex`), `gemini` (type `gemini`), and `sonnet` (type `claude`) always appear first with role `builder`. Their `enabled` state comes from `settings.json` (`agents.<id>.enabled`) when present, otherwise from `ORCH_WORKERS` in `config.sh`. They cannot be removed or retyped.
+2. **Added agents**: `settings.json` (`agents.<id>`) may add agents up to a total registry cap of **8** agents. Valid IDs match `[a-z][a-z0-9_-]{0,15}` and exclude reserved names (`architect`, `claude`, `user`, `any`, `all`, `codex`, `gemini`, `sonnet`).
+3. **Types and command resolution**:
+   - `claude`, `codex`, `gemini`, `ollama`, and `lmstudio` resolve their command templates from `SONNET_CMD`, `CODEX_CMD`, `GEMINI_CMD`, `OLLAMA_CMD`, and `LMSTUDIO_CMD` in `config.sh` / environment (falling back to `bin/orch` defaults).
+   - `custom` reads a single-line command (1-500 characters, no control characters) from `settings.json`.
+   - Each registry entry exposes `id`, `type`, `role`, `enabled`, `builtin`, `command`, and `bin` (first token of `command`).
+4. **Write guard**: when `ORCH_AGENT` resolves to a worker lane in the registry, `bin/orch` refuses `orch agent add|set|enable|disable|rm` and `orch config` writes so workers cannot register arbitrary commands or raise their own limits.
+5. **Dashboard view**: the dashboard queries `orch agent --json` and `orch config --json` whenever `settings.json` or `config.sh` changes (with a read-only `dash/data.py` fallback if `orch` cannot answer).
 
 ## Board state on disk
 
@@ -33,7 +48,7 @@ All mutable state lives under `$ORCH_HOME/state/` (git-ignored):
 
 ```
 .orchestra/
-  settings.json           runtime architect and lane model overrides (git-ignored)
+  settings.json           runtime architect, agent, model, dashboard, and worker overrides (git-ignored)
   archive/<timestamp>/    previous boards archived by `orch reset --yes`
   state/
     .lock                 fcntl.flock exclusive lock file for all writes
@@ -43,9 +58,7 @@ All mutable state lives under `$ORCH_HOME/state/` (git-ignored):
       T-0001.json         one JSON file per active or finished task
     agents/
       architect.json      architect heartbeat (includes provider, model, effort, session)
-      codex.json          worker heartbeat
-      gemini.json         worker heartbeat
-      sonnet.json         worker heartbeat
+      <agent>.json        one heartbeat file per registered worker agent
     inbox/
       <agent>.jsonl       pending messages for <agent>, cleared on `orch inbox`
     logs/
@@ -85,30 +98,33 @@ Each task file (`state/tasks/T-XXXX.json`) stores:
 
 Notes:
 - `orch claim` selects the highest-priority (lowest `priority` number), oldest `queued` task assigned to the worker or `any` whose `deps` are all `done`.
+- If the claiming agent is disabled in the registry, `orch claim` exits `3` without claiming. Disabling an agent does not abort a task that is already `running`.
 - `orch submit`, `orch fail`, and `orch block` require the task to still be `running`; otherwise they leave the task unchanged and exit `5`.
 - Any non-`running` task can be moved to `state/trash/` with `orch rm` and brought back to its prior status with `orch restore`.
 
 ## Worker loop (`bin/worker`)
 
-Each worker pane runs `bin/worker <codex|gemini|sonnet> <run_id>`:
+Each worker pane runs `bin/worker <agent-id> <run_id>` for any registered agent:
 
-1. **Startup**: validates that the configured CLI binary exists on `PATH` and records an initial `idle` heartbeat.
-2. **Poll**: calls `orch claim <agent>` every `ORCH_POLL` seconds, refreshing the `idle` heartbeat every 5 poll ticks.
-3. **Prompt assembly**: reads `title`, `cwd`, `model`, and `run_effort` from the claimed task, verifies `$ORCH_PROJECT_ROOT/$cwd` exists (otherwise marks the task `blocked`), and builds `state/logs/T-XXXX.prompt.md` from:
-   - `prompts/<agent>.md`
+1. **Startup**: loads agent metadata (`orch agent show`), config (`orch config`), and models (`orch model`), validates that `bin` exists on `PATH` when enabled, and records an initial `idle` or `off` heartbeat.
+2. **Poll and hot reload**: on each poll (`worker.poll`, default `4` s), compares the `cksum` of `settings.json`. Only when `settings.json` changes does the worker re-read `orch agent show`, `orch config`, and `orch model`, keeping idle polling lightweight. If disabled, it sends an `off` heartbeat and waits without calling `orch claim`. While idle or off, it refreshes its heartbeat roughly every 24 seconds (or on every poll tick when `worker.poll` is 24 seconds or longer).
+3. **Prompt assembly**: when `orch claim` returns a task, the worker re-reads agent, model, and worker settings for that task, verifies `$ORCH_PROJECT_ROOT/$cwd` exists (otherwise marks the task `blocked`), and builds `state/logs/T-XXXX.prompt.md` from:
+   - `prompts/<agent>.md` if it exists, otherwise `prompts/worker.md` with `{agent}` and `{role}` substituted
    - `orch show T-XXXX`
    - `orch inbox <agent>` (if non-empty)
    - `orch list --status running,queued,review` (file ownership awareness)
    - Reminder to finish with a `## RESULT` section
-4. **Execution and 5-second watch loop**: launches the headless CLI inside the working directory with `< /dev/null`, logging to `state/logs/T-XXXX.log` and streaming to the pane. Every 5 seconds it:
-   - refreshes the `working` heartbeat
-   - checks whether `ORCH_TASK_TIMEOUT_MIN` has elapsed
-   - checks the task's current status; if it is no longer `running` (for example after `orch cancel`), it kills the subprocess tree and returns to idle polling without calling `submit` or `fail`
-5. **Result extraction**: strips ANSI escape sequences and echoed prompt text, extracts the last `## RESULT` heading (or the last 40 lines if missing), and calls `orch submit` or `orch fail`.
-6. **Shutdown cleanup**: on `INT`, `TERM`, or `HUP`, kills any active child process tree, requeues the active task, notifies `architect`, and sets the worker heartbeat to `offline`.
+4. **Execution and streaming**: splits the resolved command template on whitespace without a shell, substitutes `{model}`, `{effort}`, and `{prompt_file}` (appending the prompt text as the last argument if `{prompt_file}` is absent), and launches the CLI inside `$WORKDIR` with `< /dev/null` in its own process group, logging to `state/logs/T-XXXX.log` and streaming to the pane.
+   - For `claude`-type agents whose command omits `--output-format`, `bin/worker` adds `--output-format stream-json --verbose` and wraps the process with `bin/claude-stream`. `bin/claude-stream` flushes assistant text and short one-line tool summaries (`· Tool: detail`, max 160 chars) as events arrive, passes non-JSON lines through, avoids repeating already-emitted text from the final `result` event, exits non-zero on error, and kills child processes on cancel or timeout. That keeps `T-XXXX.log` updated live so the dashboard activity wave stays active.
+5. **5-second watch loop**: every 5 seconds while the subprocess runs, the worker refreshes the `working` heartbeat, checks whether `worker.timeout_min` has elapsed, and checks the task's current status; if it is no longer `running` (for example after `orch cancel`), it kills the subprocess tree and returns to polling without calling `submit` or `fail`.
+6. **Result extraction**: strips ANSI escape sequences and echoed prompt text, extracts the last `## RESULT` heading (or the last 40 lines if missing), and calls `orch submit` or `orch fail`.
+7. **Shutdown cleanup**: on `INT`, `TERM`, or `HUP`, kills any active child process tree, requeues the active task, notifies `architect`, and sets the worker heartbeat to `offline`.
 
 ## Dashboard (`dashboard.py` and `dash/`)
 
-- The TUI reads `state/` and `settings.json` directly in read-only mode.
-- All state changes (creating tasks, editing fields, approving, rejecting, requeuing, cancelling, removing, restoring, changing models) invoke `bin/orch` via `subprocess` using argument lists without a shell.
-- Task titles, bodies, notes, and worker logs are treated as untrusted text: control characters and escape sequences are stripped before rendering, and column widths account for wide characters so layouts hold down to `44x12` terminals.
+- The TUI (`dash/overview.py`, `dash/cards.py`, `dash/board.py`, `dash/settings.py`, `dash/screens.py`, `dash/panels.py`) reads `state/` and `settings.json` directly in read-only mode at most twice per second (0.5 s).
+- Redraws run at 12 fps (`FPS = 12`) only while something on screen is animating (`app.animating()`), and drop to 2 redraws per second when idle or when motion is off.
+- Agent cards (`dash/cards.py`) animate spinners, pulsing borders, and bar glints only while the agent is working with a fresh heartbeat. For workers the wave also needs the task log `mtime` updated within `QUIET_AFTER` (60 s); otherwise the wave flattens and displays `quiet`.
+- All state changes (creating tasks, editing fields, approving, rejecting, requeuing, cancelling, removing, restoring, changing models, adding/editing/enabling/removing agents, and saving `dashboard.*` or `worker.*` config) invoke `bin/orch` via `subprocess` using argument lists without a shell.
+- In the `S` settings screen (`dash/settings.py`), `orch agent test` runs on a background daemon thread so the interface stays responsive while waiting on local server checks.
+- Task titles, bodies, notes, agent metadata, and worker logs are treated as untrusted text: control characters and escape sequences are stripped before rendering, and column widths account for wide characters so layouts hold down to `44x12` terminals.

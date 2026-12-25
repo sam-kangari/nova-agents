@@ -19,7 +19,7 @@
 #   ├──────────────────────┴───────┴───────┴──────┤
 #   │  shell (orch commands, git, tests)          │
 #   └─────────────────────────────────────────────┘
-# Worker panes follow ORCH_WORKERS in config.sh.
+# Worker panes follow enabled agents from `orch agent` (ORCH_WORKERS by default).
 
 set -u
 # Resolve symlinks fully (macOS readlink has no -f).
@@ -71,9 +71,40 @@ kill_windows() {
   for w in $1; do tmux kill-window -t "$w" 2>/dev/null; done
 }
 
+# worker_pattern [run]: ERE matching this install's registered worker ids only.
+worker_pattern() {
+  "$ORCH" agent --json 2>/dev/null | python3 -c '
+import json, re, sys
+here, run_id = sys.argv[1], sys.argv[2]
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    rows = []
+ids = []
+if isinstance(rows, list):
+    for row in rows:
+        if isinstance(row, dict):
+            aid = row.get("id")
+            if isinstance(aid, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,15}", aid) and aid not in ids:
+                ids.append(aid)
+if not ids:
+    ids = ["codex", "gemini", "sonnet"]
+def esc_ere(s):
+    return re.sub(r"([\\.^$*+?()\[\]{}|])", r"\\\1", s)
+pat = "%s/bin/worker (%s)" % (esc_ere(here), "|".join(ids))
+if run_id:
+    pat += " %s( |$)" % esc_ere(run_id)
+else:
+    pat += "( |$)"
+print(pat)
+' "$HERE" "${1:-}"
+}
+
 # stop_workers [run]: workers put a half-done task back in the queue on TERM.
 stop_workers() {
-  local pat="$HERE/bin/worker (codex|gemini|sonnet)${1:+ $1}" i=0
+  local pat i=0
+  pat="$(worker_pattern "${1:-}")"
+  [ -n "$pat" ] || return 0
   pkill -TERM -f "$pat" 2>/dev/null || return 0
   while pgrep -f "$pat" >/dev/null 2>&1 && [ $i -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
 }
@@ -261,23 +292,72 @@ mark "$W" main "$ARCH_PROVIDER"
 
 P_SHELL=$(tmux split-window -d -v -l 18% -t "$P_ARCH" -c "$ROOT" -P -F '#{pane_id}')
 P_DASH=$(tmux split-window -d -h -l 50% -t "$P_ARCH" -c "$ROOT" -P -F '#{pane_id}')
-# One pane per worker under the dashboard, equal widths.
-set -- $ORCH_WORKERS
-N=$#
-WORKER_PANES=""
-LAST=""
-I=0
-for AG in "$@"; do
-  if [ -z "$LAST" ]; then
-    LAST=$(tmux split-window -d -v -l 45% -t "$P_DASH" -c "$ROOT" -P -F '#{pane_id}')
-  else
-    LEFT=$((N - I))   # panes still to place, this one included
+
+# One pane per enabled agent under the dashboard. More than 4: two rows.
+AGENT_IDS=()
+AGENT_ROLES=()
+while IFS='|' read -r aid arole; do
+  [ -n "$aid" ] || continue
+  AGENT_IDS+=("$aid")
+  AGENT_ROLES+=("${arole:-builder}")
+done <<EOF
+$("$ORCH" agent --json 2>/dev/null | python3 -c '
+import json, re, sys
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if not isinstance(rows, list):
+    sys.exit(0)
+for row in rows:
+    if not isinstance(row, dict) or not row.get("enabled"):
+        continue
+    aid = row.get("id")
+    role = str(row.get("role") or "builder").replace("\r", " ").replace("\n", " ").replace("|", " ")
+    if isinstance(aid, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,15}", aid):
+        print("%s|%s" % (aid, role))
+')
+EOF
+
+N=${#AGENT_IDS[@]}
+AGENT_PANES=()
+if [ "$N" -gt 0 ] && [ "$N" -le 4 ]; then
+  LAST=""
+  I=0
+  while [ "$I" -lt "$N" ]; do
+    if [ -z "$LAST" ]; then
+      LAST=$(tmux split-window -d -v -l 45% -t "$P_DASH" -c "$ROOT" -P -F '#{pane_id}')
+    else
+      LEFT=$((N - I))   # panes still to place, this one included
+      LAST=$(tmux split-window -d -h -l $((LEFT * 100 / (LEFT + 1)))% -t "$LAST" -c "$ROOT" -P -F '#{pane_id}')
+    fi
+    AGENT_PANES+=("$LAST")
+    I=$((I + 1))
+  done
+elif [ "$N" -gt 4 ]; then
+  ROW1=$(( (N + 1) / 2 ))
+  ROW2=$(( N - ROW1 ))
+  R1_FIRST=$(tmux split-window -d -v -l 54% -t "$P_DASH" -c "$ROOT" -P -F '#{pane_id}')
+  R2_FIRST=$(tmux split-window -d -v -l 50% -t "$R1_FIRST" -c "$ROOT" -P -F '#{pane_id}')
+  LAST="$R1_FIRST"
+  AGENT_PANES+=("$LAST")
+  I=1
+  while [ "$I" -lt "$ROW1" ]; do
+    LEFT=$((ROW1 - I))
     LAST=$(tmux split-window -d -h -l $((LEFT * 100 / (LEFT + 1)))% -t "$LAST" -c "$ROOT" -P -F '#{pane_id}')
-  fi
-  WORKER_PANES="$WORKER_PANES $AG=$LAST"
-  I=$((I + 1))
-done
-set --
+    AGENT_PANES+=("$LAST")
+    I=$((I + 1))
+  done
+  LAST="$R2_FIRST"
+  AGENT_PANES+=("$LAST")
+  J=1
+  while [ "$J" -lt "$ROW2" ]; do
+    LEFT=$((ROW2 - J))
+    LAST=$(tmux split-window -d -h -l $((LEFT * 100 / (LEFT + 1)))% -t "$LAST" -c "$ROOT" -P -F '#{pane_id}')
+    AGENT_PANES+=("$LAST")
+    J=$((J + 1))
+  done
+fi
 
 # Roles let orch find a pane (agents rewrite pane titles).
 label() {
@@ -288,9 +368,12 @@ label() {
 ARCH_LABEL="$(echo "$ARCH_PROVIDER" | tr '[:lower:]' '[:upper:]') - architect"
 label "$P_ARCH"   architect "$ARCH_LABEL"
 label "$P_DASH"   dashboard "DASHBOARD"
-for WP in $WORKER_PANES; do
-  AG="${WP%%=*}"
-  label "${WP#*=}" "$AG" "$(echo "$AG" | tr '[:lower:]' '[:upper:]') - builder"
+I=0
+while [ "$I" -lt "$N" ]; do
+  AG="${AGENT_IDS[$I]}"
+  AG_ROLE="${AGENT_ROLES[$I]}"
+  label "${AGENT_PANES[$I]}" "$AG" "$(echo "$AG" | tr '[:lower:]' '[:upper:]') - $AG_ROLE"
+  I=$((I + 1))
 done
 label "$P_SHELL"  shell     "SHELL"
 
@@ -312,8 +395,10 @@ fi
 
 # --- start programs ----------------------------------------------------------
 tmux send-keys -t "$P_DASH"   "$ENV_LINE; clear; python3 '$HERE/dashboard.py'" Enter
-for WP in $WORKER_PANES; do
-  tmux send-keys -t "${WP#*=}" "$ENV_LINE; '$HERE/bin/worker' ${WP%%=*} $RUN" Enter
+I=0
+while [ "$I" -lt "$N" ]; do
+  tmux send-keys -t "${AGENT_PANES[$I]}" "$ENV_LINE; '$HERE/bin/worker' ${AGENT_IDS[$I]} $RUN" Enter
+  I=$((I + 1))
 done
 tmux send-keys -t "$P_SHELL"  "$ENV_LINE ORCH_AGENT=user; clear; orch status --tips" Enter
 

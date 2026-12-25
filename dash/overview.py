@@ -1,7 +1,7 @@
 """The default view: progress, tabs, agents, throughput, task table, feed and detail."""
 import time
 
-from . import data, panels, ui
+from . import cards, data, panels, ui
 
 NARROW_TABS = ("WAIT", "RUN", "REV", "ERR", "PAST")
 TAB_STYLE = ("warn", "title", "architect", "err", "ok")
@@ -89,11 +89,14 @@ def agent_row(app, y, cols, row):
         if key == "name":
             style = panels.who(row["name"])
         elif key == "activity":
-            icon = ui.SPIN[int(app.now * 10) % len(ui.SPIN)] if active and app.motion else "●" if active else "○"
+            spin = row["live"] and app.motion
+            app.moving = app.moving or spin
+            icon = ui.SPIN[int(app.now * 10) % len(ui.SPIN)] if spin else "●" if active else "○"
             value = icon + " " + value
             if ui.width(value) > size - 1:
                 value = icon + " " + row["state"]
-            style = "err" if row["state"] in ("stale", "offline") else "ok" if active else "warn"
+            style = ("err" if row["state"] in ("stale", "offline") else "ok" if active
+                     else "dim" if row["state"] == "off" else "warn")
         elif key == "model":
             style = "glint" if active else "dim"
         elif key == "effort":
@@ -115,40 +118,63 @@ def table(app, y, h, w, rows):
         lead = " %s  %s " % (task["id"], ui.fit(task["to"], 9 if w >= 60 else 6))
         if w >= 76:
             lead += ui.fit(task["effort"], 7) + " "
-        why = ui.clip(ui.one_line(data.reason(task, app.by_id, app.agents, app.now)), max(13, min(34, w * 2 // 5 - 4)))
+        why = ui.clip(ui.one_line(data.reason(task, app.by_id, app.agents, app.now, app.registry)), max(13, min(34, w * 2 // 5 - 4)))
         room = max(1, w - ui.width(lead) - ui.width(why) - 3)
         text = lead + ui.fit(task["title"], room) + "  " + why + " "
         if task["id"] == app.sel_id:
             canvas.put(line, 0, text, "sel")
+        elif app.blink(task["id"]):
+            canvas.put(line, 0, text, panels.flash_style(app, panels.who(task["to"])))
         else:
             canvas.put(line, 0, text, TAB_STYLE[data.TAB_OF[task["status"]]])
+
+
+def agent_table(app, y, w, rows, roomy):
+    """The compact view of the agents. Returns the first free line under it."""
+    canvas = app.canvas
+    h, _ = canvas.size()
+    cols = agent_columns(w)
+    if roomy:
+        busy = sum(r["state"] in data.ACTIVE for r in rows)
+        canvas.rule(y, "AGENTS  %d active / %d" % (busy, len(rows)))
+        x = 1
+        for _, head, size in cols:
+            canvas.put(y + 1, x, ui.fit(head, size - 1), "dim")
+            x += size
+        y += 2
+    cap = max(1, h - 8)
+    shown = rows if len(rows) <= cap else rows[:cap - 1]
+    for row in shown:
+        agent_row(app, y, cols, row)
+        y += 1
+    if len(shown) < len(rows):
+        canvas.put(y, 1, "+ %d more agents" % (len(rows) - len(shown)), "dim", w - 2)
+        y += 1
+    return y
 
 
 def draw(app):
     canvas = app.canvas
     h, w = canvas.size()
     buckets = data.groups(app.tasks)
-    rows = data.agent_rows(app.tasks, app.agents, app.now)
+    rows = app.rows()
     title_bar(app, w, rows)
     progress_bar(app, 1, w)
     tabs(app, 2, w, buckets)
     roomy = h >= 16
     y = 3
-    cols = agent_columns(w)
     if roomy:
-        tip(app, 3, w, buckets)
-        busy = sum(r["state"] in data.ACTIVE for r in rows)
-        canvas.rule(4, "AGENTS  %d active / %d" % (busy, len(rows)))
-        x = 1
-        for _, head, size in cols:
-            canvas.put(5, x, ui.fit(head, size - 1), "dim")
-            x += size
-        y = 6
-    cap = min(len(rows), 8, max(1, h - 8))
-    for row in rows[:cap]:
-        agent_row(app, y, cols, row)
+        tip(app, y, w, buckets)
         y += 1
-    if h >= 22 and w >= 66:
+    # cards must leave room for the footer, the task heading and a few tasks
+    layout = app.card_layout(len(rows), w, h - y - 2 - (4 if roomy else 2))
+    if layout:
+        y = cards.draw(app, y, w, rows, layout)
+        throughput = h - y >= 14 and w >= 66  # only while the feed still fits below
+    else:
+        y = agent_table(app, y, w, rows, roomy)
+        throughput = h >= 22 and w >= 66
+    if throughput:
         bins = data.per_minute(app.tasks, app.now)
         canvas.rule(y, "THROUGHPUT", "approved per minute, last 30 min")
         canvas.put(y + 1, 1, data.spark(bins), "ok" if sum(bins) else "dim")
@@ -172,7 +198,9 @@ def draw(app):
         if split != w:
             panels.detail(app, top, split, low, w - split, app.selected())
     panels.footer(app,
-                  " 1-5 groups  ↑↓ task  Enter inspect  n new  e edit  a approve  R reject  b board  M models  s stats  ? keys  q quit",
-                  " 1-5  ↑↓  Enter  n new  e edit  a approve  b board  M models  ? keys  q quit",
-                  " n new  e edit  a ok  b board  ? keys  q quit",
-                  " ? keys  q quit")
+                  " 1-5 groups  ↑↓ task  Enter inspect  n new  e edit  a approve  R reject  b board  c cards  M models  s stats  S settings  ? keys  q quit",
+                  " 1-5  ↑↓  Enter  n new  e edit  a approve  b board  c cards  M models  S settings  ? keys  q quit",
+                  " 1-5  ↑↓  Enter  n new  e edit  a approve  b board  S settings  ? keys  q quit",
+                  " n new  e edit  a ok  b board  S settings  ? keys  q quit",
+                  " n new  S settings  ? keys  q quit",
+                  " S settings  ? keys  q quit")

@@ -6,3 +6,4 @@ state/
 archive/
 plans/*
 !plans/.gitkeep
+_drafts/

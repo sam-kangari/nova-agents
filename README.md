@@ -1,12 +1,12 @@
 # Nova Agents
 
-One terminal where a lead agent (Claude Code, Codex, or Gemini) plans and reviews while Codex, Gemini, and Sonnet workers build in parallel on a shared task board.
+One terminal where a lead agent (Claude Code, Codex, or Gemini) plans and reviews while Codex, Gemini, Sonnet, and any custom or local agents build in parallel on a shared task board.
 
 ![Nova Agents dashboard](docs/dashboard.svg)
 
 ## Why
 
-Running multiple coding CLIs across separate tabs quickly turns into copy-pasting context and resolving file conflicts. Nova Agents puts a lead architect in one pane, three headless worker lanes in parallel panes, a live terminal dashboard, and a plain JSON task bus in `.orchestra/state/`. The architect splits work with explicit file ownership, workers execute and submit results for review, and you stay in control from one tmux window.
+Running multiple coding CLIs across separate tabs quickly turns into copy-pasting context and resolving file conflicts. Nova Agents puts a lead architect in one pane, headless worker lanes in parallel panes, a live terminal dashboard with animated agent cards and a settings screen, and a plain JSON task bus in `.orchestra/state/`. The architect splits work with explicit file ownership, workers execute and submit results for review, and you stay in control from one tmux window.
 
 ## Quick start
 
@@ -20,6 +20,8 @@ nova-agents "add tests and health check endpoint"
 
 If `~/.local/bin` was not already on your `PATH`, reload your shell (`source ~/.zshrc`) before running `nova-agents`.
 
+New to Nova Agents? Start with the [5-minute handbook](docs/handbook.md).
+
 ## Requirements and logins
 
 Base tools: `tmux`, `python3` (3.9+, standard library only), and `bash` (3.2+ on macOS or Linux).
@@ -32,7 +34,7 @@ Each agent uses the CLI account you are already logged into:
 | `codex` | `npm i -g @openai/codex` | `codex login` (ChatGPT Plus/Pro) | Codex architect and `codex` worker lane |
 | `gemini` | Antigravity CLI (`agy`), `https://antigravity.google` | `agy login` (Google account) | Gemini architect and `gemini` worker lane |
 
-You only need the CLIs for the architect and worker lanes you enable.
+You only need the CLIs for the architect and worker agents you enable. `install.sh` checks only the tools required by your chosen architect and enabled agents.
 
 ## Choosing the architect
 
@@ -46,9 +48,47 @@ nova-agents restart --architect claude          # switch architect and reopen pa
 
 You can also configure architect provider, model, and effort with `orch architect` or press `M` in the dashboard.
 
+## Agent cards and settings
+
+By default the dashboard shows one bordered card per agent (`architect` first, then your worker agents):
+
+- Each card displays the agent state, heartbeat age (`hb`), active task, elapsed time, activity wave, output age (`out`), model and effort, and a progress bar with review or queue count.
+- Motion reflects real activity. The spinner, pulsing border, and progress-bar glint animate only while the agent is working and its heartbeat is fresh. The activity wave also needs output: if a running worker writes nothing to its log for 60 seconds, the wave goes flat and shows how long it has been `quiet`.
+- Cards wrap to two rows on narrower terminals, hide lower rows on short screens, and automatically fall back to a compact table if the terminal cannot fit both cards and a usable task list. Press `c` to switch between cards and table, or `m` to toggle motion on and off (both choices save to `settings.json`).
+
+Press `S` to open the **settings screen**, which has three sections: `AGENTS` (type, binary, models, and `on`/`off` state), `DASHBOARD` (`motion` and `agents view`), and `WORKERS` (`poll` interval and `timeout`). Inside `S`:
+
+| Keys | Action |
+|---|---|
+| `↑↓` / `j` `k` | Select an agent or option |
+| `Space` | Enable or disable an agent, or toggle a dashboard option |
+| `Enter` | Edit an agent (or models for built-in lanes), edit `poll` or `timeout`, or toggle a dashboard option |
+| `A` | Open the add-agent form (`id`, `type`, `model`, `command` for `custom`, `role`) |
+| `t` | Run `orch agent test` in the background and show the checks |
+| `D` | Remove an added agent (with confirmation) |
+| `r` / `Esc` | Reload settings / return to the dashboard |
+
+Toggling `motion`, `agents view`, `poll`, `timeout`, or an agent that already has a pane takes effect without restarting. Adding an agent or enabling one that has no live pane displays `needs nova-agents restart`.
+
+## Adding custom and local agents
+
+Beyond the built-in `codex`, `gemini`, and `sonnet` lanes, you can register up to 8 total agents using `orch agent add` (or pressing `A` on the `S` settings screen). Supported types are `ollama`, `lmstudio`, `claude`, `codex`, `gemini`, and `custom`.
+
+Example using a local Ollama model (via `codex exec --oss --local-provider ollama`):
+
+```bash
+orch agent add local --type ollama --model qwen2.5-coder:14b --role builder
+orch agent test local       # checks binary, Ollama server, and model tag
+nova-agents restart         # opens a worker pane for the new agent
+```
+
+Limits to keep in mind:
+- **Local models (`ollama`, `lmstudio`)**: your local model server must already be running (`OLLAMA_HOST` / `LMSTUDIO_HOST`, defaulting to `localhost:11434` / `localhost:1234`), and the model must support tool calling so the coding CLI can read/edit files and run commands.
+- **Custom commands (`custom`)**: your `--command` runs directly with your own user permissions and **no sandbox** (unless the command itself invokes one).
+
 ## Dashboard keys
 
-The default view shows team status, progress bar, grouped task tabs, agent activity, and live details/feed (`b` switches to the classic kanban board):
+The default view shows team status, progress bar, grouped task tabs, agent cards (or table), and live details/feed (`b` switches to the classic kanban board):
 
 | Keys | Action |
 |---|---|
@@ -58,7 +98,8 @@ The default view shows team status, progress bar, grouped task tabs, agent activ
 | `+` / `-` | Raise or lower selected task effort (`low`, `medium`, `high`) |
 | `a` / `R` / `r` | Approve / reject with a note / requeue |
 | `x` / `D` / `u` | Cancel running task (confirm) / remove to trash (confirm) / undo last remove |
-| `M` / `s` | Open models screen (architect + lane grid) / stats screen |
+| `b` / `c` | Toggle kanban board / toggle agent cards vs table |
+| `M` / `S` / `s` | Open models screen / settings screen / stats screen |
 | `m`, `f`, `?`, `q` | Toggle motion, filter feed, help, quit |
 
 ## Changing models and effort
@@ -103,8 +144,9 @@ Task lifecycle: `queued -> running -> review -> done` (or `blocked`, `failed`, `
 
 ## Safety
 
-- Workers run headless with auto-approval inside their CLI sandbox (`codex exec --sandbox workspace-write -c approval_policy=never`, `agy --sandbox --mode auto`).
-- The `sonnet` worker lane runs with `--permission-mode bypassPermissions` so headless Claude can edit files and run commands without prompting.
+- Built-in `codex` and `gemini` workers run headless with auto-approval inside their CLI sandbox (`codex exec --sandbox workspace-write -c approval_policy=never`, `agy --sandbox --mode auto`).
+- `sonnet` (and added `claude`-type agents) run with `--permission-mode bypassPermissions` so headless Claude can edit files and run commands without prompting, streaming progress through `bin/claude-stream`.
+- `custom` agents run their configured command directly with your user permissions and **no sandbox**.
 - Usage counts against your own CLI subscriptions. Note that running Claude as architect alongside the `sonnet` lane shares your Claude plan's limits.
 - Use Nova Agents on a git repository you can inspect and roll back (`git diff`, `git restore`), and do not assign tasks that deploy, push, delete production data, or handle secrets.
 
@@ -116,6 +158,7 @@ Native Windows without WSL is not supported because there is no `tmux` and `orch
 
 ## Documentation
 
+- [docs/handbook.md](docs/handbook.md): 5-minute guide and keyboard cheat sheet
 - [docs/commands.md](docs/commands.md): `nova-agents` and `orch` CLI reference
 - [docs/configuration.md](docs/configuration.md): `config.sh`, `settings.json`, and precedence
 - [docs/architecture.md](docs/architecture.md): board files, task lifecycle, and worker loop

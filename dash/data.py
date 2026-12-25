@@ -1,6 +1,7 @@
 """Reads the file based board and turns it into rows. Nothing here draws or writes."""
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -11,7 +12,12 @@ COLUMNS = ("QUEUED", "RUNNING", "REVIEW", "DONE")
 COLUMN_OF = {"queued": 0, "blocked": 0, "running": 1, "review": 2, "done": 3, "failed": 3, "cancelled": 3}
 ACTIVE = ("working", "planning", "reviewing")
 TASK_EFFORTS = ("low", "medium", "high")
-PROVIDER_OF = {"codex": "codex", "gemini": "gemini", "sonnet": "claude"}
+BUILTINS = {"codex": "codex", "gemini": "gemini", "sonnet": "claude"}  # lane: type
+ADDED_TYPES = ("claude", "codex", "gemini", "ollama", "lmstudio", "custom")
+AGENT_ID = re.compile(r"[a-z][a-z0-9_-]{0,15}\Z")
+RESERVED = ("architect", "claude", "user", "any", "all")
+MAX_AGENTS = 8
+STALE_AFTER, LEAD_STALE_AFTER = 90, 900  # seconds without a heartbeat
 
 
 def workers():
@@ -21,6 +27,68 @@ def workers():
 def ident(name):
     """Old records call the team lead 'claude'; the board id is 'architect'."""
     return ARCHITECT if name == "claude" else name
+
+
+def roster(settings=None):
+    """Every worker agent as {id: {type, role, enabled, ...}}: built-in lanes, then added ones.
+    "orch agent --json" is the authority; this stands in only when orch cannot answer."""
+    saved = (settings or {}).get("agents")
+    saved = saved if isinstance(saved, dict) else {}
+    lanes = workers()
+    added = [n for n, entry in saved.items()
+             if n not in BUILTINS and n not in RESERVED and AGENT_ID.match(n)
+             and isinstance(entry, dict) and entry.get("type") in ADDED_TYPES]
+    out = {}
+    for name in list(BUILTINS) + added[:MAX_AGENTS - len(BUILTINS)]:
+        entry = saved.get(name) if isinstance(saved.get(name), dict) else {}
+        enabled = entry.get("enabled")
+        if not isinstance(enabled, bool):
+            enabled = name in lanes or name not in BUILTINS
+        role = entry.get("role") if name not in BUILTINS else None
+        out[name] = {"type": BUILTINS.get(name) or entry["type"], "enabled": enabled,
+                     "role": role if isinstance(role, str) and role else "builder",
+                     "builtin": name in BUILTINS, "command": "", "bin": ""}
+    return out
+
+
+def from_listing(listing):
+    """The answer of "orch agent --json", by agent id and in the same order."""
+    out = {}
+    for item in listing if isinstance(listing, list) else []:
+        if not isinstance(item, dict) or not AGENT_ID.match(str(item.get("id") or "")):
+            continue
+        out[item["id"]] = {"type": str(item.get("type") or "custom"), "role": str(item.get("role") or "builder"),
+                           "enabled": item.get("enabled") is True, "builtin": item.get("builtin") is True,
+                           "command": str(item.get("command") or ""), "bin": str(item.get("bin") or "")}
+    return out
+
+
+def local_config(settings):
+    """The dashboard and worker options without orch: saved values, else the environment."""
+    def section(name):
+        value = (settings or {}).get(name)
+        return value if isinstance(value, dict) else {}
+
+    def whole(key, variable, fallback):
+        value = section("worker").get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+        text = os.environ.get(variable) or ""
+        return int(text) if text.isdigit() else fallback
+
+    motion = section("dashboard").get("motion")
+    if not isinstance(motion, bool):
+        motion = os.environ.get("ORCH_DASH_MOTION", "1") not in ("0", "off")
+    return {"dashboard.motion": motion,
+            "dashboard.agents": "table" if section("dashboard").get("agents") == "table" else "cards",
+            "worker.poll": whole("poll", "ORCH_POLL", 4),
+            "worker.timeout_min": whole("timeout_min", "ORCH_TASK_TIMEOUT_MIN", 45)}
+
+
+def has_pane(record, now, poll):
+    """A worker heartbeats from its pane every few polls, and says offline when it stops."""
+    beat = number(record.get("heartbeat"))
+    return bool(beat) and record.get("status") != "offline" and now - beat <= max(STALE_AFTER, 6 * number(poll, 4))
 
 
 def read_json(path, default=None):
@@ -83,9 +151,20 @@ class Store:
         self._cache = cache
         return out
 
-    def agents(self):
+    def stamp(self):
+        """Changes whenever a file that decides the agents and options does."""
+        out = []
+        for name in ("settings.json", "config.sh"):
+            try:
+                info = (self.home / name).stat()
+                out.append((info.st_mtime_ns, info.st_size, info.st_ino))
+            except OSError:
+                out.append(None)
+        return tuple(out)
+
+    def agents(self, names):
         folder = self.state / "agents"
-        out = {name: read_json(folder / (name + ".json"), {}) for name in workers()}
+        out = {name: read_json(folder / (name + ".json"), {}) for name in names}
         lead = read_json(folder / "architect.json") or read_json(folder / "claude.json", {})
         out[ARCHITECT] = lead
         return out
@@ -117,6 +196,13 @@ class Store:
 
     def log_path(self, tid):
         return self.state / "logs" / (tid + ".log")
+
+    def log_mtime(self, tid):
+        """When the task last printed something, or 0 without a log."""
+        try:
+            return self.log_path(tid).stat().st_mtime
+        except (OSError, ValueError):
+            return 0
 
 
 def tail_lines(path, count, chunk=64000):
@@ -209,8 +295,8 @@ def agent_state(name, record, now):
     if state == "offline" or not beat:
         return state
     if name == ARCHITECT:
-        return "idle" if now - beat > 900 else state
-    return "stale" if now - beat > 90 else state
+        return "idle" if now - beat > LEAD_STALE_AFTER else state
+    return "stale" if now - beat > STALE_AFTER else state
 
 
 def first_line(result):
@@ -234,7 +320,7 @@ def blocked_reason(task):
     return first_line(task["result"])
 
 
-def reason(task, by_id, agents, now):
+def reason(task, by_id, agents, now, lanes=None):
     """Why a task is where it is, in a few words."""
     status = task["status"]
     if status == "queued":
@@ -252,10 +338,13 @@ def reason(task, by_id, agents, now):
         lane = task["to"]
         if lane == ARCHITECT:
             return "for the architect"
-        lanes = workers() if lane == "any" else [lane]
-        if lane != "any" and lane not in workers():
+        known = lanes if lanes is not None else {n: {"enabled": True} for n in agents if n != ARCHITECT}
+        if lane != "any" and lane not in known:
             return "no such lane"
-        states = [agent_state(n, agents.get(n, {}), now) for n in lanes]
+        able = [n for n in (known if lane == "any" else [lane]) if known[n]["enabled"]]
+        if not able:
+            return "lane off"
+        states = [agent_state(n, agents.get(n, {}), now) for n in able]
         if all(s == "offline" for s in states):
             return "lane offline"
         if all(s in ("offline", "stale") for s in states):
@@ -276,28 +365,44 @@ def reason(task, by_id, agents, now):
     return "cancelled"
 
 
-def agent_rows(tasks, agents, now, model_of=claude_model):
+def agent_rows(tasks, agents, now, model_of=claude_model, lanes=None):
     by_id = {t["id"]: t for t in tasks}
+    lanes = roster() if lanes is None else lanes
     rows = []
-    for name in [ARCHITECT] + workers():
+    for name in [ARCHITECT] + list(lanes):
+        lead = name == ARCHITECT
+        lane = {} if lead else lanes[name]
         record = agents.get(name, {})
         state = agent_state(name, record, now)
         running = [t for t in tasks if t["to"] == name and t["status"] == "running"]
-        current = by_id.get(record.get("task")) or (running[0] if running else None)
+        current = by_id.get(record.get("task"))
+        if running and (not current or current["status"] != "running"):
+            current = running[0]
         if current and state in ("offline", "idle") and current["status"] != "running":
             current = None
-        if name == ARCHITECT:
+        enabled = lead or lane["enabled"]
+        if not enabled and not running:  # a disabled agent still finishes its task
+            state, current = "off", None
+        beat = number(record.get("heartbeat"))
+        # "live" is the only thing that may animate: a fresh heartbeat and real work
+        live = bool(state in ACTIVE and beat and now - beat <= (LEAD_STALE_AFTER if lead else STALE_AFTER)
+                    and (lead or (current and current["status"] == "running")))
+        if lead:
             provider = str(record.get("provider") or "claude")
             model, effort = model_of(record.get("session")) if provider == "claude" else (None, None)
             model = model or record.get("model")
             effort = effort or record.get("effort")
             queue = sum(t["status"] == "review" for t in tasks)
+            done, total = progress(tasks)
         else:
-            provider = PROVIDER_OF.get(name, name)
-            live = current if current and current["status"] == "running" else None
-            model = (live and live["model"]) or record.get("model")
-            effort = (live["run_effort"] or live["effort"]) if live else None
-            queue = sum(t["status"] == "queued" and t["to"] in (name, "any") for t in tasks)
+            provider = lane["type"]
+            doing = current if current and current["status"] == "running" else None
+            model = (doing and doing["model"]) or record.get("model")
+            effort = (doing["run_effort"] or doing["effort"]) if doing else None
+            queue = sum(t["status"] == "queued" and t["to"] in ((name, "any") if enabled else (name,))
+                        for t in tasks)
+            mine = [t for t in tasks if t["to"] == name and t["status"] != "cancelled"]
+            done, total = sum(t["status"] in ("done", "review") for t in mine), len(mine)
         model = str(model or "")
         if model.startswith("claude-"):
             model = model[7:]
@@ -305,9 +410,10 @@ def agent_rows(tasks, agents, now, model_of=claude_model):
         if current and state in ACTIVE:
             activity = "%s %s" % (state, current["id"])
         rows.append({
-            "name": name, "provider": provider, "role": "lead" if name == ARCHITECT else "builder",
+            "name": name, "provider": provider, "role": "lead" if lead else lane["role"],
             "model": model or "-", "state": state, "activity": activity, "effort": str(effort or "-"),
-            "queue": queue, "task": current,
+            "queue": queue, "task": current, "enabled": enabled, "live": live, "beat": beat,
+            "note": str(record.get("note") or ""), "done": done, "total": total,
             "elapsed": duration(now - current["started"]) if current and current["started"]
             and current["status"] == "running" else "-",
         })
@@ -317,7 +423,7 @@ def agent_rows(tasks, agents, now, model_of=claude_model):
 def team_state(rows, tasks):
     if any(t["status"] == "running" for t in tasks) or any(r["state"] in ACTIVE for r in rows):
         return "working"
-    if all(r["state"] == "offline" for r in rows):
+    if all(r["state"] in ("offline", "off") for r in rows):
         return "offline"
     return "idle"
 

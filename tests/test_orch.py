@@ -1,5 +1,7 @@
 """CLI contract tests. Every board and config lives in a temporary directory."""
 import concurrent.futures
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +9,8 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import threading
+from contextlib import redirect_stdout
 import unittest
 from unittest.mock import patch
 
@@ -421,6 +425,403 @@ class OrchTests(unittest.TestCase):
         self.cli("hb", "architect", "--provider", "codex")
         record = json.loads((self.home / "state/agents/architect.json").read_text())
         self.assertEqual((record["provider"], record["model"], record["effort"]), ("codex", None, None))
+
+
+    def fake_binary(self, name="fake-agent"):
+        directory = self.home / "fake-bin"
+        directory.mkdir(exist_ok=True)
+        binary = directory / name
+        binary.write_text("#!/bin/sh\necho ran >> \"$ORCH_HOME/executed\"\nexit 99\n")
+        binary.chmod(0o755)
+        return {"PATH": str(directory) + os.pathsep + self.env["PATH"]}
+
+    def test_agent_list_show_and_legacy_settings(self):
+        legacy = {"architect": {"provider": "codex"},
+                  "lanes": {"codex": {"high": {"model": "saved", "effort": "max"}}}}
+        (self.home / "settings.json").write_text(json.dumps(legacy))
+        before = self.snapshot()
+        agents = self.data("agent")
+        self.assertEqual([a["id"] for a in agents], ["codex", "gemini", "sonnet"])
+        self.assertEqual([a["type"] for a in agents], ["codex", "gemini", "claude"])
+        for agent in agents:
+            self.assertEqual(set(agent), {"id", "type", "role", "enabled", "builtin", "command", "bin"})
+            self.assertTrue(agent["enabled"])
+            self.assertTrue(agent["builtin"])
+            self.assertEqual(agent["role"], "builder")
+            self.assertEqual(agent, self.data("agent", "show", agent["id"]))
+        self.assertIn("sonnet", self.cli("agent").stdout)
+        self.assertIn("codex exec", self.cli("agent", "show", "codex").stdout)
+        self.assertEqual(self.data("model")["codex"]["high"]["model"], "saved")
+        self.assertEqual(self.data("config")["worker.poll"], {"value": 4, "source": "config"})
+        self.assertEqual(before, self.snapshot())
+        self.cli("agent", "disable", "sonnet")
+        saved = json.loads((self.home / "settings.json").read_text())
+        for key in legacy:
+            self.assertEqual(saved[key], legacy[key])
+
+    def test_agent_add_types_templates_and_model_inheritance(self):
+        (self.home / "config.sh").write_text(
+            'CODEX_CMD="fake-code --model {model}"\nGEMINI_CMD="fake-gem -m {model}"\n'
+            'SONNET_CMD="fake-chat {effort}"\nOLLAMA_CMD="fake-local {model}"\n'
+            'LMSTUDIO_CMD="fake-studio {model}"\nCODEX_MODEL_LOW=code-low\n'
+            'SONNET_MODEL_HIGH=chat-high\nGEMINI_MODEL_MEDIUM=gem-mid\n'
+            'GEMINI_EFFORT_MAP="medium=high"\n')
+        for name, kind in (("code", "codex"), ("chat", "claude"), ("gem", "gemini")):
+            self.cli("agent", "add", name, "--type", kind)
+        grid = self.data("model")
+        self.assertEqual(grid["code"]["low"]["model"], "code-low")
+        self.assertEqual(grid["chat"]["high"]["model"], "chat-high")
+        self.assertEqual(grid["gem"]["medium"], {"model": "gem-mid", "effort": "high", "source": "config"})
+        self.assertEqual(self.data("agent", "show", "chat")["command"], "fake-chat {effort}")
+        self.cli("agent", "add", "local", "--type", "ollama", "--model", "test/model:v1",
+                 "--effort", "none", "--role", "reviewer", "--disabled")
+        self.cli("agent", "add", "studio", "--type", "lmstudio", "--model", "test-model")
+        agent = self.data("agent", "show", "local")
+        self.assertEqual((agent["role"], agent["enabled"], agent["builtin"]), ("reviewer", False, False))
+        self.assertEqual(agent["command"], "fake-local {model}")
+        self.assertEqual(self.data("agent", "show", "studio")["command"], "fake-studio {model}")
+        for cell in self.data("model")["local"].values():
+            self.assertEqual(cell, {"model": "test/model:v1", "effort": "none", "source": "settings"})
+        self.assertEqual([a["id"] for a in self.data("agent")],
+                         ["codex", "gemini", "sonnet", "code", "chat", "gem", "local", "studio"])
+        before = self.snapshot()
+        self.cli("agent", "add", "ninth", "--type", "codex", code=1)
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.data("agent", "show", "local", env={"OLLAMA_CMD": "env-local {model}"})["bin"], "env-local")
+
+    def test_agent_custom_command_is_data_and_model_is_optional(self):
+        command = "fake-agent --file {prompt_file} ; touch should-not-exist $(echo bad)"
+        self.cli("agent", "add", "custom_1", "--type", "custom", "--command", command)
+        self.assertEqual(self.data("agent", "show", "custom_1")["command"], command)
+        self.assertIsNone(self.data("model")["custom_1"]["low"]["model"])
+        self.cli("agent", "test", "custom_1", env=self.fake_binary())
+        self.assertFalse((self.home / "executed").exists())
+        self.cli("agent", "set", "custom_1", "--command", "fake-agent -m {model}", code=1)
+        for effort in ("low", "medium", "high"):
+            self.cli("model", "custom_1", effort, "test-model")
+        self.cli("agent", "set", "custom_1", "--command", "fake-agent {model} {effort}", "--role", "reviewer")
+        self.assertEqual(self.data("agent", "show", "custom_1")["role"], "reviewer")
+        self.cli("agent", "set", "custom_1", "--type", "ollama")
+        self.assertIn("--local-provider ollama", self.data("agent", "show", "custom_1")["command"])
+        self.cli("agent", "set", "custom_1", "--type", "lmstudio")
+        self.assertIn("--local-provider lmstudio", self.data("agent", "show", "custom_1")["command"])
+        self.cli("agent", "set", "custom_1", "--type", "custom")
+        self.assertEqual(self.data("agent", "show", "custom_1")["command"], "fake-agent {model} {effort}")
+
+    def test_agent_validation_and_builtin_refusals_are_atomic(self):
+        self.cli("agent", "add", "valid-id_1234567", "--type", "codex")
+        before = self.snapshot()
+        for name in ("architect", "claude", "user", "any", "all", "codex", "gemini", "sonnet",
+                     "Upper", "1start", "-start", "has.dot", "a" * 17, "../escape", "valid-id_1234567"):
+            self.cli("agent", "add", name, "--type", "codex", code=2 if name == "-start" else 1)
+            self.assertEqual(before, self.snapshot())
+        for args in (("--type", "ollama"), ("--type", "lmstudio"), ("--type", "custom"),
+                     ("--type", "custom", "--command", "fake {model}"),
+                     ("--type", "codex", "--model", "bad;model"),
+                     ("--type", "codex", "--role", ""),
+                     ("--type", "codex", "--role", "two\nlines")):
+            self.cli("agent", "add", "invalid", *args, code=1)
+            self.assertEqual(before, self.snapshot())
+        for value in ("", " ", "fake\ncommand", "fake\tcommand", "fake\rcommand", "fake\x7fcommand", "x" * 501):
+            self.cli("agent", "add", "invalid", "--type", "custom", "--command", value, code=1)
+            self.cli("agent", "set", "valid-id_1234567", "--command", value, code=1)
+            self.assertEqual(before, self.snapshot())
+        for name in ("codex", "gemini", "sonnet"):
+            for args in (("rm", name), ("set", name, "--type", "custom", "--command", "fake"),
+                         ("set", name, "--role", "reviewer")):
+                self.cli("agent", *args, code=1)
+                self.assertEqual(before, self.snapshot())
+        for action in ("show", "set", "enable", "disable", "rm", "test"):
+            self.cli("agent", action, "missing", code=1)
+            self.assertEqual(before, self.snapshot())
+        self.cli("agent", "add", "invalid", "--type", "unknown", code=2)
+        self.cli("agent", "add", "invalid", "--type", "codex", "--effort", "unknown", code=2)
+        self.assertEqual(before, self.snapshot())
+
+    def test_registry_enabled_defaults_config_and_overrides(self):
+        (self.home / "config.sh").write_text('ORCH_WORKERS="codex"\n')
+        self.cli("agent", "add", "local", "--type", "custom", "--command", "fake-agent")
+        agents = self.data("agent")
+        self.assertEqual([a["id"] for a in agents if a["enabled"]], ["codex", "local"])
+        self.cli("agent", "enable", "gemini")
+        self.cli("agent", "disable", "codex")
+        agents = self.data("agent", env={"ORCH_WORKERS": "codex sonnet"})
+        self.assertEqual([a["id"] for a in agents if a["enabled"]], ["gemini", "sonnet", "local"])
+        self.assertEqual((self.home / "config.sh").read_text(), 'ORCH_WORKERS="codex"\n')
+        self.cli("agent", "disable", "local")
+        before = self.snapshot()
+        result = self.cli("claim", "local", "--json", code=3)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(before, self.snapshot())
+        line = next(line for line in self.cli("status", "--plain").stdout.splitlines() if "local" in line)
+        self.assertIn("off", line)
+
+    def test_disabled_agents_warn_and_do_not_claim_or_stop_running_tasks(self):
+        self.cli("agent", "add", "local", "--type", "ollama", "--model", "test-model")
+        tid = self.add("--to", "local")
+        self.assertEqual(self.data("claim", "local")["model"], "test-model")
+        self.cli("agent", "disable", "local")
+        before = self.snapshot()
+        self.cli("claim", "local", code=3)
+        self.cli("claim", "local", "--force", code=3)
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.task(tid)["status"], "running")
+        self.cli("submit", tid, "--result", "finished after disable")
+        for args in (("add", "--to", "local", "--title", "queued while off"),
+                     ("edit", tid, "--to", "local"), ("requeue", tid, "--to", "local"),
+                     ("reject", tid, "--to", "local", "--note", "again"),
+                     ("msg", "--to", "local", "hello")):
+            self.assertIn("warning: agent local is disabled", self.cli(*args).stderr)
+        self.cli("claim", "local", code=3)
+        self.cli("agent", "enable", "local")
+        self.assertEqual(self.cli("claim", "local").stdout.strip(), tid)
+
+    def test_added_agent_in_all_existing_commands(self):
+        self.cli("agent", "add", "reviewer", "--type", "gemini")
+        self.cli("init")
+        self.assertTrue((self.home / "state/agents/reviewer.json").exists())
+        self.cli("model", "reviewer", "medium", "saved", "--effort", "high")
+        tid = self.add("--to", "reviewer")
+        self.assertEqual(self.data("list", "--to", "reviewer")[0]["id"], tid)
+        self.assertEqual(self.data("claim", "reviewer")["model"], "saved")
+        self.cli("hb", "reviewer", "--task", tid, "--model", "saved")
+        self.assertIn("reviewer", self.cli("status", "--plain").stdout)
+        self.assertIn("reviewer", self.data("stats")["lanes"])
+        self.cli("msg", "--to", "reviewer", "direct")
+        self.cli("msg", "--to", "all", "broadcast")
+        inbox = self.cli("inbox", "reviewer").stdout
+        self.assertIn("direct", inbox)
+        self.assertIn("broadcast", inbox)
+        self.cli("model", "reviewer", "medium", "--reset")
+        self.assertEqual(self.data("model")["reviewer"]["medium"]["source"], "config")
+        self.cli("model", "missing", "medium", "model", code=1)
+
+    def test_agent_remove_refuses_unsettled_tasks_and_cleans_models(self):
+        self.cli("agent", "add", "local", "--type", "ollama", "--model", "test-model")
+        tid = self.add("--to", "local")
+        for status in ("queued", "blocked", "running"):
+            self.write_task(tid, status=status)
+            before = self.snapshot()
+            self.cli("agent", "rm", "local", code=1)
+            self.assertEqual(before, self.snapshot())
+        self.write_task(tid, status="review")
+        self.cli("agent", "rm", "local")
+        data = json.loads((self.home / "settings.json").read_text())
+        self.assertNotIn("local", data["agents"])
+        self.assertNotIn("local", data["lanes"])
+        self.assertEqual(self.task(tid)["to"], "local")
+        self.assertIn("local", self.data("stats")["lanes"])
+        self.cli("agent", "add", "local", "--type", "custom", "--command", "fake-agent")
+        self.assertIsNone(self.data("model")["local"]["high"]["model"])
+
+    def test_config_all_keys_values_reset_and_precedence(self):
+        (self.home / "config.sh").write_text('ORCH_DASH_MOTION=0\nORCH_POLL=6\nORCH_TASK_TIMEOUT_MIN=90\n')
+        defaults = self.data("config")
+        self.assertEqual(defaults, {
+            "dashboard.motion": {"value": False, "source": "config"},
+            "dashboard.agents": {"value": "cards", "source": "config"},
+            "worker.poll": {"value": 6, "source": "config"},
+            "worker.timeout_min": {"value": 90, "source": "config"}})
+        self.assertEqual(self.data("config", env={"ORCH_POLL": "8"})["worker.poll"]["value"], 8)
+        cases = (("dashboard.motion", "on", True), ("dashboard.motion", "off", False),
+                 ("dashboard.agents", "table", "table"), ("dashboard.agents", "cards", "cards"),
+                 ("worker.poll", "1", 1), ("worker.poll", "60", 60),
+                 ("worker.timeout_min", "0", 0), ("worker.timeout_min", "1440", 1440))
+        for key, arg, value in cases:
+            self.cli("config", key, arg)
+            self.assertEqual(self.data("config", key)[key], {"value": value, "source": "settings"})
+        self.assertEqual(self.data("config", env={"ORCH_POLL": "8"})["worker.poll"]["value"], 60)
+        self.assertIn("dashboard.motion = off (settings)", self.cli("config").stdout)
+        self.assertIn("worker.poll = 60 (settings)", self.cli("config", "worker.poll").stdout)
+        saved = json.loads((self.home / "settings.json").read_text())
+        self.assertIs(saved["dashboard"]["motion"], False)
+        self.assertEqual(saved["worker"], {"poll": 60, "timeout_min": 1440})
+        for key in defaults:
+            self.cli("config", key, "--reset")
+        self.assertEqual(self.data("config"), defaults)
+
+    def test_config_invalid_writes_are_atomic(self):
+        self.cli("config", "worker.poll", "3")
+        before = self.snapshot()
+        for key, value in (("dashboard.motion", "true"), ("dashboard.motion", "1"),
+                           ("dashboard.agents", "grid"), ("worker.poll", "0"), ("worker.poll", "61"),
+                           ("worker.poll", "1.5"), ("worker.timeout_min", "-1"),
+                           ("worker.timeout_min", "1441"), ("worker.timeout_min", "no"),
+                           ("unknown", "yes")):
+            self.cli("config", key, value, code=1)
+            self.assertEqual(before, self.snapshot())
+        self.cli("config", "unknown", code=1)
+        self.cli("config", "--reset", code=1)
+        self.cli("config", "worker.poll", "2", "--reset", code=1)
+        self.assertEqual(before, self.snapshot())
+
+    def test_workers_cannot_write_registry_or_config_even_when_disabled(self):
+        self.cli("agent", "add", "local", "--type", "custom", "--command", "fake-agent", "--disabled")
+        writes = (("agent", "add", "other", "--type", "codex"),
+                  ("agent", "set", "local", "--command", "other-command"),
+                  ("agent", "enable", "local"), ("agent", "disable", "sonnet"),
+                  ("agent", "rm", "local"), ("config", "worker.poll", "1"),
+                  ("config", "worker.timeout_min", "--reset"),
+                  ("config", "dashboard.motion", "off"))
+        for worker in ("codex", "gemini", "sonnet", "local"):
+            before = self.snapshot()
+            for args in writes:
+                self.assertIn("workers cannot", self.cli(*args, env={"ORCH_AGENT": worker}, code=1).stderr)
+                self.assertEqual(before, self.snapshot())
+            self.data("agent", env={"ORCH_AGENT": worker})
+            self.data("agent", "show", "local", env={"ORCH_AGENT": worker})
+            self.data("config", env={"ORCH_AGENT": worker})
+        self.cli("agent", "enable", "local", env={"ORCH_AGENT": "user"})
+        self.cli("config", "worker.poll", "2", env={"ORCH_AGENT": "architect"})
+
+    def test_malformed_settings_entries_are_skipped(self):
+        path = self.home / "settings.json"
+        with patch.dict(os.environ, self.env, clear=True):
+            module = runpy.run_path(str(ORCH))
+            module["config_defaults"]()
+        for invalid in (None, [], "bad", True, 7):
+            for data in (invalid, {"agents": invalid, "lanes": invalid, "architect": invalid,
+                                   "dashboard": invalid, "worker": invalid},
+                         {"agents": {"codex": invalid, "bad": invalid},
+                          "lanes": {"codex": invalid}},
+                         {"lanes": {"codex": {"low": invalid}}}):
+                path.write_text(json.dumps(data))
+                self.assertEqual(len(module["agent_registry"]()), 3)
+                self.assertEqual(module["model_settings"]()["codex"]["low"]["model"], "default")
+                self.assertEqual(module["architect_settings"]()["provider"], "claude")
+                self.assertEqual(module["config_settings"]()["worker.poll"]["value"], 4)
+        entries = {"badtype": {"type": []}, "badflag": {"type": "codex", "enabled": "false"},
+                   "badrole": {"type": "gemini", "role": {}}, "nocommand": {"type": "custom"},
+                   "badcmd": {"type": "custom", "command": "a\nb"}, "unknown": {"type": "unknown"},
+                   "../escape": {"type": "codex"}, "architect": {"type": "codex"},
+                   "valid": {"type": "custom", "command": "fake-agent"},
+                   "codex": {"type": "custom", "command": [], "enabled": "false"}}
+        path.write_text(json.dumps({"agents": entries,
+                                    "lanes": {"codex": {"low": {"model": [], "effort": {}}}},
+                                    "architect": {"provider": [], "model": {}, "effort": []},
+                                    "worker": {"poll": True}, "dashboard": {"motion": []}}))
+        self.assertEqual([a["id"] for a in self.data("agent")], ["codex", "gemini", "sonnet", "valid"])
+        self.assertEqual(self.data("agent", "show", "codex")["type"], "codex")
+        self.data("model")
+        self.data("config")
+        self.data("architect")
+        self.cli("status", "--plain")
+        self.cli("model", "codex", "low", "repaired")
+        self.cli("config", "worker.poll", "2")
+        for raw in ("{broken", '[]', '"string"'):
+            path.write_text(raw)
+            self.assertEqual(len(self.data("agent")), 3)
+        path.write_bytes(b"\xff")
+        self.assertEqual(len(self.data("agent")), 3)
+
+    def test_local_agent_http_checks_and_missing_models(self):
+        requests = []
+        responses = {"/api/tags": {"models": [{"name": "test-model"}, {"model": "other-model"}]},
+                     "/v1/models": {"data": [{"id": "test-model"}, {"id": "other-model"}]}}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                payload = json.dumps(responses[self.path]).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        except PermissionError:
+            self.skipTest("sandbox blocks binding a local HTTP server")
+        thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+        thread.start()
+        try:
+            env = self.fake_binary("codex")
+            base = "http://127.0.0.1:%d" % server.server_port
+            env.update(OLLAMA_HOST=base + "/", LMSTUDIO_HOST=base.removeprefix("http://"))
+            for kind, endpoint in (("ollama", "/api/tags"), ("lmstudio", "/v1/models")):
+                self.cli("agent", "add", kind, "--type", kind, "--model", "test-model")
+                self.cli("model", kind, "high", "other-model")
+                result = self.data("agent", "test", kind, env=env)
+                self.assertTrue(result["ok"])
+                self.assertEqual(len(result["checks"]), 5)
+                self.assertEqual(requests[-1], endpoint)
+                for check in result["checks"]:
+                    self.assertEqual(set(check), {"name", "ok", "text"})
+                    self.assertIs(check["ok"], True)
+                self.cli("model", kind, "medium", "missing-model")
+                result = self.data("agent", "test", kind, env=env, code=1)
+                self.assertEqual([c["name"] for c in result["checks"] if not c["ok"]], ["model.medium"])
+                responses[endpoint] = {"unexpected": []}
+                result = self.data("agent", "test", kind, env=env, code=1)
+                self.assertFalse(next(c["ok"] for c in result["checks"] if c["name"] == "server"))
+            self.assertFalse((self.home / "executed").exists())
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+            server.server_close()
+        result = self.data("agent", "test", "ollama", env=env, code=1)
+        self.assertFalse(result["ok"])
+        self.assertFalse(next(c["ok"] for c in result["checks"] if c["name"] == "server"))
+
+    def test_agent_test_binary_failure_and_http_timeout_contract(self):
+        self.cli("agent", "add", "local", "--type", "ollama", "--model", "test-model")
+        self.cli("agent", "add", "custom", "--type", "custom", "--command", "missing-binary-123")
+        result = self.data("agent", "test", "custom", code=1)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["checks"][0]["name"], "binary")
+        self.assertIn("failed binary", self.cli("agent", "test", "custom", code=1).stdout)
+        with patch.dict(os.environ, self.env, clear=True):
+            module = runpy.run_path(str(ORCH))
+            with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")) as request:
+                with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                    module["test_agent"](module["agent_registry"]()["local"], module["settings"](), True)
+                self.assertEqual(raised.exception.code, 1)
+                request.assert_called_once_with("http://localhost:11434/api/tags", timeout=2)
+
+    def test_local_agent_http_responses_without_network(self):
+        env = self.fake_binary("codex")
+        for kind in ("ollama", "lmstudio"):
+            self.cli("agent", "add", kind, "--type", kind, "--model", "test-model")
+        with patch.dict(os.environ, dict(self.env, **env), clear=True):
+            module = runpy.run_path(str(ORCH))
+            for kind, endpoint, payload in (
+                    ("ollama", "http://localhost:11434/api/tags", {"models": [{"name": "test-model"}]}),
+                    ("lmstudio", "http://localhost:1234/v1/models", {"data": [{"id": "test-model"}]})):
+                agent = module["agent_registry"]()[kind]
+                for body, ok in ((json.dumps(payload), True), ('{"models": [], "data": []}', False),
+                                 ('{"unexpected": []}', False), ('not json', False)):
+                    output = io.StringIO()
+                    with patch("urllib.request.urlopen", return_value=io.StringIO(body)) as request:
+                        with redirect_stdout(output):
+                            if ok:
+                                module["test_agent"](agent, module["settings"](), True)
+                            else:
+                                with self.assertRaises(SystemExit) as raised:
+                                    module["test_agent"](agent, module["settings"](), True)
+                                self.assertEqual(raised.exception.code, 1)
+                        request.assert_called_once_with(endpoint, timeout=2)
+                    result = json.loads(output.getvalue())
+                    self.assertEqual(result["ok"], ok)
+                    self.assertEqual(len(result["checks"]), 5)
+        self.assertFalse((self.home / "executed").exists())
+
+    def test_parallel_registry_and_config_updates_keep_all_fields(self):
+        jobs = [("agent", "add", name, "--type", "codex") for name in ("first", "second", "third")]
+        jobs += [("agent", "disable", "sonnet"), ("config", "dashboard.motion", "off"),
+                 ("config", "worker.poll", "2"), ("model", "codex", "high", "saved")]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(lambda args: self.cli(*args), jobs))
+        self.assertEqual(set(a["id"] for a in self.data("agent")),
+                         {"codex", "gemini", "sonnet", "first", "second", "third"})
+        self.assertFalse(self.data("agent", "show", "sonnet")["enabled"])
+        self.assertEqual(self.data("config")["worker.poll"]["value"], 2)
+        self.assertFalse(self.data("config")["dashboard.motion"]["value"])
+        self.assertEqual(self.data("model")["codex"]["high"]["model"], "saved")
+        self.assertFalse((self.home / "settings.json.tmp").exists())
 
 
 if __name__ == "__main__":
