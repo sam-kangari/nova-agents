@@ -1,0 +1,326 @@
+// Owns the active project (Engine, Board, Team, ArchitectSession), recent projects,
+// allowed folders, CLI discovery, and task log/diff reads.
+import { basename, resolve } from "node:path";
+import { Board } from "../core/board.ts";
+import { discover } from "../core/clis.ts";
+import { Engine } from "../core/engine.ts";
+import { engineHome, Projects } from "../core/projects.ts";
+import { readTaskChanges, readTaskLog } from "../core/tasks.ts";
+import { Team } from "../core/team.ts";
+import { CODE_NOT_RUN } from "../shared/types.ts";
+import type {
+  ArchitectState,
+  BoardState,
+  Discovery,
+  OpenProject,
+  ProjectStatus,
+  RecentProject,
+  Result,
+  Task,
+  TaskChangesView,
+  TeamEvent,
+  TeamState,
+} from "../shared/types.ts";
+import { ArchitectSession } from "./architect.ts";
+import { listLocalModels } from "./ollama.ts";
+import { safeMessage } from "./validate.ts";
+
+interface ActiveProject {
+  info: OpenProject;
+  engineHome: string;
+  engine: Engine;
+  board: Board;
+  team: Team;
+  architect: ArchitectSession;
+  discovery: Discovery;
+  unsubs: Array<() => void>;
+}
+
+export interface SessionEvents {
+  isWindowLive: () => boolean;
+  onBoardChange: (state: BoardState) => void;
+  onTeamState: (state: TeamState) => void;
+  onTeamEvent: (event: TeamEvent) => void;
+  onArchitectData: (chunk: string) => void;
+  onArchitectState: (state: ArchitectState) => void;
+  onProjectOpen: (project: OpenProject | null) => void;
+}
+
+export class Session {
+  private readonly projects: Projects;
+  private readonly events: SessionEvents;
+  private readonly allowedFolders = new Set<string>();
+  private discoveryCache: Promise<Discovery> | null = null;
+  private active: ActiveProject | null = null;
+
+  constructor(userDataDir: string, events: SessionEvents) {
+    this.projects = new Projects(userDataDir);
+    this.events = events;
+  }
+
+  /** Marks a folder selected via the native folder dialog as allowed to open/inspect. */
+  allowFolder(folder: string): string {
+    const resolved = resolve(folder);
+    this.allowedFolders.add(resolved);
+    return resolved;
+  }
+
+  isFolderAllowed(folder: string): boolean {
+    const resolved = resolve(folder);
+    if (this.allowedFolders.has(resolved)) return true;
+    return this.projects.list().some((entry) => resolve(entry.path) === resolved);
+  }
+
+  listProjects(): RecentProject[] {
+    return this.projects.list();
+  }
+
+  currentProject(): OpenProject | null {
+    return this.active?.info ?? null;
+  }
+
+  inspectProject(folder: string): ProjectStatus {
+    const resolved = resolve(folder);
+    if (!this.isFolderAllowed(resolved)) {
+      throw new Error("Folder was not chosen from the dialog or recent list.");
+    }
+    return this.projects.inspect(resolved);
+  }
+
+  removeProject(folder: string): void {
+    this.projects.remove(folder);
+  }
+
+  async discoverTools(fresh = false): Promise<Discovery> {
+    if (fresh || !this.discoveryCache) {
+      this.discoveryCache = discover();
+    }
+    return this.discoveryCache;
+  }
+
+  async localModels(): Promise<string[]> {
+    const disc = await this.discoverTools(false);
+    return listLocalModels(disc);
+  }
+
+  async openProject(folder: string): Promise<{ ok: true } | { ok: false; message: string }> {
+    const resolved = resolve(folder);
+    if (!this.isFolderAllowed(resolved)) {
+      return { ok: false, message: "Only folders from the picker or recent list can be opened." };
+    }
+    if (this.active && this.isTeamActive()) {
+      return { ok: false, message: "Stop the team before opening another project." };
+    }
+    const status = this.projects.inspect(resolved);
+    if (status !== "ready") {
+      return {
+        ok: false,
+        message:
+          status === "notInstalled"
+            ? "Nova Agents is not installed in this folder."
+            : "Nova Agents in this folder is too old for the app.",
+      };
+    }
+
+    await this.teardownActive();
+
+    const discovery = await this.discoverTools(false);
+    const home = engineHome(resolved);
+    const engine = new Engine({ home, path: discovery.path });
+    const board = new Board(engine);
+    const team = new Team(engine);
+    const info: OpenProject = { path: resolved, name: basename(resolved) || resolved };
+
+    const architect = new ArchitectSession({
+      engineHome: home,
+      projectRoot: resolved,
+      path: discovery.path,
+      getProvider: () => board.current.snapshot?.architect.provider ?? "claude",
+      isWindowLive: this.events.isWindowLive,
+      isAppTeamRunning: () => team.state.status === "running",
+      onData: (chunk) => this.events.onArchitectData(chunk),
+      onState: (state) => this.events.onArchitectState(state),
+    });
+
+    const unsubs: Array<() => void> = [
+      board.onChange((state) => this.events.onBoardChange(state)),
+      board.onNudge((event) => {
+        if (event.to && event.to !== "architect") return;
+        if (team.state.status !== "running") return;
+        architect.queueNudge(event.text);
+      }),
+      team.onState((state) => this.events.onTeamState(state)),
+      team.onEvent((event) => this.events.onTeamEvent(event)),
+    ];
+
+    this.active = { info, engineHome: home, engine, board, team, architect, discovery, unsubs };
+    this.projects.add(resolved);
+    await board.start();
+    this.events.onProjectOpen(info);
+    return { ok: true };
+  }
+
+  async closeProject(): Promise<{ ok: true } | { ok: false; message: string }> {
+    if (!this.active) return { ok: true };
+    if (this.isTeamActive()) {
+      return { ok: false, message: "Stop the team before switching projects." };
+    }
+    await this.teardownActive();
+    this.events.onProjectOpen(null);
+    return { ok: true };
+  }
+
+  getEngine(): Engine {
+    if (!this.active) throw new Error("No project is open.");
+    return this.active.engine;
+  }
+
+  async runAction(call: (engine: Engine) => Promise<Result>): Promise<Result> {
+    if (!this.active) {
+      return { ok: false, code: CODE_NOT_RUN, message: "No project is open." };
+    }
+    try {
+      return await call(this.active.engine);
+    } catch (error) {
+      return { ok: false, code: CODE_NOT_RUN, message: safeMessage(error, "Action failed.") };
+    }
+  }
+
+  boardCurrent(): BoardState {
+    return this.active?.board.current ?? { snapshot: null, stale: false, error: null };
+  }
+
+  async teamStart(): Promise<TeamState> {
+    if (!this.active) return { status: "failed", message: "No project is open." };
+    return this.active.team.start();
+  }
+
+  async teamStop(): Promise<TeamState> {
+    if (!this.active) return { status: "off" };
+    return this.active.team.stop();
+  }
+
+  teamState(): TeamState {
+    return this.active?.team.state ?? { status: "off" };
+  }
+
+  teamOutput(agent: string): string[] {
+    return this.active?.team.output(agent) ?? [];
+  }
+
+  architectState(): ArchitectState {
+    return this.active?.architect.state ?? { status: "off" };
+  }
+
+  architectStart(size: { cols: number; rows: number }, goal?: string): ArchitectState {
+    if (!this.active) return { status: "failed", message: "No project is open." };
+    return this.active.architect.start(size, goal);
+  }
+
+  architectStop(): ArchitectState {
+    if (!this.active) return { status: "off" };
+    return this.active.architect.stop();
+  }
+
+  async architectSendGoal(text: string): Promise<Result> {
+    if (!this.active) return { ok: false, code: CODE_NOT_RUN, message: "No project is open." };
+    return this.active.architect.sendGoal(text);
+  }
+
+  architectHistory(): string {
+    return this.active?.architect.history() ?? "";
+  }
+
+  architectWrite(data: string): void {
+    this.active?.architect.write(data);
+  }
+
+  architectResize(cols: number, rows: number): void {
+    this.active?.architect.resize(cols, rows);
+  }
+
+  architectDrawn(characters: number): void {
+    this.active?.architect.drawn(characters);
+  }
+
+  /** The page was closed, crashed or starts again. The architect keeps running. */
+  onPageGone(): void {
+    this.active?.architect.onPageGone();
+  }
+
+  async taskLog(id: string): Promise<{ text: string; truncated: boolean }> {
+    if (!this.active) return { text: "", truncated: false };
+    return readTaskLog(this.active.engineHome, id);
+  }
+
+  async taskChanges(id: string): Promise<TaskChangesView> {
+    if (!this.active) {
+      return { diff: "", truncated: false, problem: "No project is open." };
+    }
+    const task = await this.findTask(this.active, id);
+    if (!task) {
+      return { diff: "", truncated: false, problem: "Task not found." };
+    }
+    return readTaskChanges({
+      projectRoot: this.active.info.path,
+      cwd: task.cwd,
+      files: task.files,
+      path: this.active.discovery.path,
+    });
+  }
+
+  isTeamActive(): boolean {
+    const status = this.active?.team.state.status;
+    return status === "running" || status === "starting" || status === "stopping";
+  }
+
+  /** True when this app owns the team and at least one task is currently running. */
+  hasRunningTasks(): boolean {
+    if (!this.active) return false;
+    const status = this.active.team.state.status;
+    if (status !== "running" && status !== "starting") return false;
+    return Boolean(this.active.board.current.snapshot?.tasks.some((task) => task.status === "running"));
+  }
+
+  runningTaskCount(): number {
+    if (!this.active) return 0;
+    return this.active.board.current.snapshot?.tasks.filter((task) => task.status === "running").length ?? 0;
+  }
+
+  /** Stops team, disposes architect synchronously, and stops board polling. */
+  async stopAll(): Promise<void> {
+    const current = this.active;
+    if (!current) return;
+    this.active = null;
+    for (const unsub of current.unsubs) unsub();
+    current.architect.dispose();
+    await current.team.stop();
+    await current.board.stop();
+  }
+
+  /** Synchronous last-resort cleanup for will-quit. */
+  disposeSync(): void {
+    this.active?.architect.dispose();
+  }
+
+  private async teardownActive(): Promise<void> {
+    const current = this.active;
+    if (!current) return;
+    this.active = null;
+    for (const unsub of current.unsubs) unsub();
+    current.architect.dispose();
+    await current.board.stop();
+  }
+
+  private async findTask(active: ActiveProject, id: string): Promise<Task | null> {
+    const cached = active.board.current.snapshot?.tasks.find((t) => t.id === id);
+    if (cached) return cached;
+    const res = await active.engine.run(["show", id, "--json"]);
+    if (!res.ok) return null;
+    try {
+      return JSON.parse(res.stdout) as Task;
+    } catch {
+      return null;
+    }
+  }
+}
