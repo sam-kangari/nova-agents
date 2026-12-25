@@ -1,0 +1,17 @@
+// Draws the window. The app's entry and the preview page both use it.
+import { createRoot } from "react-dom/client";
+import type { Bridge } from "../shared/types.ts";
+import { App } from "./app.tsx";
+import { ErrorScreen } from "./components/error-screen.tsx";
+import type { Start } from "./app.tsx";
+import "./styles/tokens.css";
+import "./styles/base.css";
+import "./styles/app.css";
+
+export function render(bridge: Bridge, start?: Start): void {
+  createRoot(document.getElementById("app")!).render(
+    <ErrorScreen>
+      <App bridge={bridge} start={start} />
+    </ErrorScreen>,
+  );
+}

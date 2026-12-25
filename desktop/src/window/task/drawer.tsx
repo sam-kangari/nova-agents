@@ -1,0 +1,175 @@
+// The task panel. It slides over the current screen so you keep your place.
+import { useEffect, useRef } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
+import type { Effort, Task } from "../../shared/types.ts";
+import { useActions } from "../actions.tsx";
+import { useNow } from "../components/hooks.ts";
+import { Icon, Pill, Who } from "../components/icons.tsx";
+import { Modal } from "../components/overlays.tsx";
+import { useShell } from "../context.ts";
+import type { OpenTask, Tab } from "../context.ts";
+import { OFF_IN_APP_TASK } from "../lib/agents.ts";
+import { ago, capital } from "../lib/format.ts";
+import { stuckReason } from "../lib/result.ts";
+import { waitingOn } from "../lib/tasks.ts";
+import { Footer } from "./footer.tsx";
+import { BriefPanel, ChangesPanel, HistoryPanel, LogPanel, ResultPanel } from "./panels.tsx";
+
+const TABS: [Tab, string][] = [
+  ["brief", "Brief"], ["log", "Live log"], ["changes", "Changes"], ["result", "Result"], ["history", "History"],
+];
+
+export const defaultTab = (task: Task): Tab =>
+  (({ review: "result", running: "log", done: "result" }) as Partial<Record<Task["status"], Tab>>)[task.status] ?? "brief";
+
+export function Drawer({ task, open }: { task: Task; open: OpenTask }) {
+  const shell = useShell();
+  const panel = useRef<HTMLDivElement>(null);
+  const { tab } = open;
+  const mode = open.mode === "sendBack" && task.status !== "review" ? "view" : open.mode;
+
+  const show = (next: Tab) => shell.setOpen({ ...open, tab: next, mode: next === "brief" && mode === "edit" ? "edit" : "view" });
+
+  // A button that was used may be gone now: keep focus inside the panel.
+  useEffect(() => {
+    const dialog = panel.current?.closest("dialog");
+    if (!dialog || dialog.contains(document.activeElement) || document.querySelector("dialog.alert")) return;
+    const next = dialog.querySelector<HTMLElement>(".drawer-foot .btn.primary:not(:disabled), .drawer-foot .next");
+    (next ?? dialog.querySelector<HTMLElement>("#drawer-title"))?.focus();
+  });
+
+  function tabKeys(event: KeyboardEvent) {
+    const at = TABS.findIndex(([id]) => id === tab);
+    const next = ({ ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: TABS.length - 1 } as Record<string, number>)[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const id = TABS[(next + TABS.length) % TABS.length]![0];
+    show(id);
+    document.getElementById(`tab-${id}`)?.focus();
+  }
+
+  function escape() {
+    if (mode === "view") return shell.closeTask();
+    shell.setOpen({ ...open, mode: "view" });
+    document.getElementById("drawer-title")?.focus();
+  }
+
+  const initialFocus = mode === "sendBack" ? "#note" : mode === "edit" ? "#edit-title" : "#drawer-title";
+  return (
+    <Modal className="drawer" labelledBy="drawer-title" initialFocus={initialFocus} onClose={escape} closeOnBackdrop>
+      <div className="drawer-head">
+        <div className="row">
+          <span className="mono muted">{task.id}</span>
+          <Pill status={task.status} />
+          <Who id={task.to} agents={shell.snapshot.agents} />
+          <span className="grow" />
+          <button type="button" className="btn quiet icon" data-key="close" aria-label="Close task" title="Close (Esc)"
+            onClick={shell.closeTask}><Icon name="close" /></button>
+        </div>
+        <h2 id="drawer-title" className="wrap" tabIndex={-1}>{task.title}</h2>
+        <StatusBox task={task} />
+        <EffortRow task={task} />
+      </div>
+      <div className="tabs" role="tablist" aria-label="Task details" onKeyDown={tabKeys}>
+        {TABS.map(([id, label]) => (
+          <button type="button" key={id} role="tab" id={`tab-${id}`} data-key={`tab-${id}`} aria-selected={tab === id}
+            aria-controls="tab-panel" tabIndex={tab === id ? 0 : -1} onClick={() => show(id)}>{label}</button>
+        ))}
+      </div>
+      <div ref={panel} key={tab} className="tab-panel" id="tab-panel" role="tabpanel" aria-labelledby={`tab-${tab}`} tabIndex={0}
+        data-key="panel">
+        {tab === "brief" && <BriefPanel task={task} editing={mode === "edit"} />}
+        {tab === "log" && <LogPanel task={task} scroller={panel} />}
+        {tab === "changes" && <ChangesPanel task={task} />}
+        {tab === "result" && <ResultPanel task={task} />}
+        {tab === "history" && <HistoryPanel task={task} />}
+      </div>
+      <Footer task={task} mode={mode} />
+    </Modal>
+  );
+}
+
+function StatusBox({ task }: { task: Task }) {
+  const shell = useShell();
+  const now = useNow();
+  const { snapshot } = shell;
+  const who = task.to === "any" ? "An agent" : task.to;
+  const agent = snapshot.agents.find((a) => a.id === task.to);
+  let kind = "";
+  let head: string;
+  let text: ReactNode;
+  const waits = task.status === "queued" ? waitingOn(task, snapshot.tasks) : [];
+
+  if (task.status === "review") {
+    [kind, head, text] = ["turn", "Your turn", `${who} says it is finished. Check it, then approve or send it back.`];
+  } else if (task.status === "running") {
+    [kind, head, text] = ["run", "Working",
+      `${who} started ${task.started ? ago(task.started, now) : "just now"}. You can watch the live log or stop it.`];
+  } else if (task.status === "blocked") {
+    [kind, head, text] = ["bad", "Blocked", `${stuckReason(task).replace(/\.$/, "")}. Fix this, then queue it again.`];
+  } else if (task.status === "failed") {
+    [kind, head, text] = ["bad", "Failed", `${stuckReason(task).replace(/\.$/, "")}. Queue it again, maybe with more effort.`];
+  } else if (task.status === "done") {
+    [kind, head, text] = ["ok", "Done", `This task was approved ${ago(task.finished ?? task.updated, now)}.`];
+  } else if (task.status === "cancelled") {
+    [head, text] = ["Cancelled", "This task does not run. You can queue it again."];
+  } else if (agent && shell.offInApp(agent)) {
+    [kind, head, text] = ["bad", "Queued", OFF_IN_APP_TASK];
+  } else if (task.to !== "any" && !agent) {
+    [kind, head, text] = ["bad", "Queued", `There is no agent called ${task.to}. Give the task to another agent.`];
+  } else if (agent && !agent.enabled) {
+    [kind, head, text] = ["bad", "Queued", `${task.to} is turned off. Turn it on, or give the task to another agent.`];
+  } else if (waits.length) {
+    head = "Waiting";
+    text = (
+      <>
+        It starts after{" "}
+        {waits.map((w, i) => (
+          <span key={w.id}>
+            {i > 0 && ", "}
+            <button type="button" className="link" data-key={`dep-${w.id}`} onClick={() => shell.openTask(w.id)}>
+              {w.id} {w.title}
+            </button>
+          </span>
+        ))}
+        {waits.length > 1 ? " are done." : " is done."}
+      </>
+    );
+  } else if (shell.team.status === "off" || shell.team.status === "failed") {
+    [head, text] = ["Queued", "Start the team to run it."];
+  } else {
+    [head, text] = ["Queued", `It starts when ${task.to === "any" ? "an agent" : task.to} is free.`];
+  }
+  return (
+    <div className={`status-box ${kind}`}>
+      <Icon name={task.status} size={18} />
+      <p><strong>{head}. </strong>{text}</p>
+    </div>
+  );
+}
+
+function EffortRow({ task }: { task: Task }) {
+  const { snapshot, canWrite } = useShell();
+  const actions = useActions();
+  const agent = snapshot.agents.find((a) => a.id === task.to);
+  const open = ["queued", "blocked", "failed", "cancelled"].includes(task.status);
+  // A finished or running task shows the model it used; a waiting one the model it will use.
+  const model = open ? task.model_override ?? agent?.models[task.effort].model : task.model;
+  const says = model ?? (task.to === "any" ? "Model depends on the agent" : "Default model");
+  return (
+    <div className="effort-row">
+      <span id="effort-label" className="label">Effort</span>
+      {open ? (
+        <div className="seg" role="group" aria-labelledby="effort-label">
+          {(["low", "medium", "high"] as Effort[]).map((level) => (
+            <button type="button" key={level} data-key={`effort-${level}`} aria-pressed={task.effort === level}
+              disabled={!canWrite} onClick={() => void actions.setEffort(task, level)}>{capital(level)}</button>
+          ))}
+        </div>
+      ) : (
+        <span>{capital(task.effort)}</span>
+      )}
+      <span className="muted clip">{says}</span>
+    </div>
+  );
+}
