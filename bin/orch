@@ -1783,6 +1783,11 @@ def main():
     s.add_argument("--yes", action="store_true")
 
     a = p.parse_args(option_values(p, sys.argv[1:]))
+    for arg in sys.argv[1:]:  # older Pythons read --title=-- as no value at all
+        name, _, value = arg.partition("=")
+        dest = name.lstrip("-").replace("-", "_")
+        if value == "--" and getattr(a, dest, None) == []:
+            setattr(a, dest, value)
     if not getattr(a, "fn", None):
         p.print_help()
         return
