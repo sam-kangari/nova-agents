@@ -98,7 +98,7 @@ The left rail lets you switch projects, move between **Team** (`1`), **Board** (
 
 ### Board (`2`)
 
-- **Columns**: `Queued`, `Working`, `Your turn` (`review`), `Stuck` (`blocked` and `failed`), and `Done` (with a button to show or hide `cancelled` tasks).
+- **Columns**: `Queued`, `Running`, `Review`, `Needs help` (`blocked` and `failed`), and `Done` (with a button to show or hide `cancelled` tasks).
 - **Search and filter**: press `/` to search tasks, or click an agent chip at the top to filter by one agent.
 - **Reorder and assign**: drag a queued task up or down inside **Queued** (or press `Alt+Up` / `Alt+Down`) to change its order and priority. Drag a queued task onto an agent chip at the top to assign it to that agent.
 - **Card actions**: right-click a card, click its `...` button, or press `Shift+F10` to open the card menu (open, approve, send back, move up/down/top, give to an agent, change effort, edit, queue again, stop/cancel, or remove). On a focused card in review, press `A` to approve or `R` to send back; on a blocked or failed card, press `R` to queue again.
