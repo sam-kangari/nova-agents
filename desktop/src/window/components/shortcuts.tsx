@@ -1,6 +1,6 @@
 // The "Keyboard shortcuts" sheet, and the one way to ask for it.
 import { useEffect, useState } from "react";
-import { isTyping, SHORTCUTS } from "../lib/shortcuts.ts";
+import { isTyping, shortcutsForPlatform } from "../lib/shortcuts.ts";
 import { Icon } from "./icons.tsx";
 import { Modal } from "./overlays.tsx";
 
@@ -43,7 +43,7 @@ export function Shortcuts() {
         </button>
       </div>
       <div className="dialog-body shortcuts" tabIndex={0} role="group" aria-label="All shortcuts">
-        {SHORTCUTS.map((group) => (
+        {shortcutsForPlatform(document.documentElement.dataset.platform === "darwin" ? "darwin" : "linux").map((group) => (
           <section key={group.title}>
             <h3>{group.title}</h3>
             <dl>

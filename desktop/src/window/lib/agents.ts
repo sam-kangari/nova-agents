@@ -66,7 +66,7 @@ export function newAgentProblems(id: string, model: string, agents: readonly Age
 
 /**
  * The models to offer for one kind of agent: those the board already uses for it,
- * and for Ollama the ones installed on this Mac.
+ * and for Ollama the ones installed on this computer.
  */
 export function modelsFor(snapshot: Snapshot, type: Agent["type"], local: readonly string[]): string[] {
   const names = new Set<string>();

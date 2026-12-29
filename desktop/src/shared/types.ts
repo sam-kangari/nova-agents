@@ -289,6 +289,7 @@ type Listen<T> = (listener: (value: T) => void) => () => void;
  * checks every value again.
  */
 export interface Bridge {
+  readonly platform: "darwin" | "linux";
   actions: Actions;
   board: {
     current(): Promise<BoardState>;

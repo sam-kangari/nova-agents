@@ -71,7 +71,7 @@ export function AgentsScreen() {
 }
 
 function describe(agent: Agent): string {
-  if (agent.type === "ollama" || agent.type === "lmstudio") return `Runs on this Mac with ${RUNTIMES[agent.type]}`;
+  if (agent.type === "ollama" || agent.type === "lmstudio") return `Runs on this computer with ${RUNTIMES[agent.type]}`;
   if (agent.type === "custom") return `Runs your own command: ${agent.command}`;
   return `${capital(agent.role)}, uses the ${agent.bin} tool`;
 }
@@ -93,7 +93,7 @@ function AgentRow({ agent, local }: { agent: Agent; local: string[] }) {
   };
   const remove = () => confirm({
     title: `Remove ${agent.id}?`,
-    text: "The agent leaves the team. The model stays installed on this Mac.",
+    text: "The agent leaves the team. The model stays installed on this computer.",
     actions: [
       { label: "Keep agent" },
       {
@@ -210,7 +210,7 @@ function AddAgent({ local, onDone }: { local: string[]; onDone: () => void }) {
       onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) hide(); }}>
       <div>
         <h2 id="add-title">Add a local model</h2>
-        <p className="hint">It runs on this Mac and becomes one more agent on the team.</p>
+        <p className="hint">It runs on this computer and becomes one more agent on the team.</p>
       </div>
       <div className="models">
         <div className="field">

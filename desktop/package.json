@@ -1,7 +1,7 @@
 {
   "name": "nova-agents-desktop",
   "productName": "Nova Agents",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -12,8 +12,9 @@
     "typecheck": "tsc --noEmit",
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs",
-    "package": "node scripts/build.mjs && node scripts/package.mjs",
-    "check": "node testing/app-check.mjs"
+    "package": "node scripts/package.mjs",
+    "check": "node testing/app-check.mjs",
+    "dist": "node scripts/installers.mjs"
   },
   "dependencies": {
     "node-pty": "1.1.0"

@@ -20,10 +20,13 @@ import { fileURLToPath } from "node:url";
 
 const desktopDir = fileURLToPath(new URL("..", import.meta.url));
 const repoDir = join(desktopDir, "..");
-const TEST_APP = join(desktopDir, "out", "test", `Nova Agents-darwin-${process.arch}`, "Nova Agents.app");
-const TEST_BIN = join(TEST_APP, "Contents", "MacOS", "Nova Agents");
-const RELEASE_APP = join(desktopDir, "out", "release", `Nova Agents-darwin-${process.arch}`, "Nova Agents.app");
-const RELEASE_BIN = join(RELEASE_APP, "Contents", "MacOS", "Nova Agents");
+const isMac = process.platform === "darwin";
+const binary = (kind) => {
+  const dir = join(desktopDir, "out", kind, `Nova Agents-${process.platform}-${process.arch}`);
+  return isMac ? join(dir, "Nova Agents.app", "Contents", "MacOS", "Nova Agents") : join(dir, "nova-agents-app");
+};
+const TEST_BIN = binary("test");
+const RELEASE_BIN = binary("release");
 
 const cacheDir = join(desktopDir, ".cache");
 mkdirSync(cacheDir, { recursive: true });
@@ -57,7 +60,7 @@ function alive(pid) {
 }
 
 function psTable() {
-  return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 1 << 24 })
+  return execFileSync("/bin/ps", ["-A", "-ww", "-o", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 1 << 24 })
     .split("\n")
     .map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/))
     .filter(Boolean)
@@ -69,7 +72,7 @@ function processTree(rootPid) {
   const found = table.filter((p) => p.pid === rootPid);
   for (let i = 0; i < found.length; i++) {
     for (const child of table) {
-      if (child.ppid === found[i].pid && child.command !== "<defunct>" && !child.command.startsWith("/bin/ps")) {
+      if (child.ppid === found[i].pid && !child.command.includes("<defunct>") && !child.command.startsWith("/bin/ps")) {
         if (!found.some((p) => p.pid === child.pid)) found.push(child);
       }
     }
@@ -80,7 +83,7 @@ function processTree(rootPid) {
 
 function survivors(procs) {
   const now = psTable();
-  return now.filter((p) => procs.some((q) => q.pid === p.pid && q.command === p.command));
+  return now.filter((p) => !p.command.includes("<defunct>") && procs.some((q) => q.pid === p.pid && q.command === p.command));
 }
 
 async function until(what, fn, timeout = 20000) {
@@ -182,7 +185,7 @@ done`,
   );
 
   // Throwaway HOME whose login shell resolves PATH to our fakeBin first.
-  writeFileSync(join(home, ".zshrc"), `export PATH="${fakeBin}:/usr/bin:/bin:/usr/sbin:/sbin"\n`);
+  writeFileSync(join(home, isMac ? ".zshrc" : ".bash_profile"), `export PATH="${fakeBin}:/usr/bin:/bin:/usr/sbin:/sbin"\n`);
   // Pre-seed recent projects so the app opens the temp project through the real Recent flow.
   writeFileSync(
     join(data, "projects.json"),
@@ -192,7 +195,8 @@ done`,
   const env = {
     HOME: home,
     PATH: `${fakeBin}:/usr/bin:/bin:/usr/sbin:/sbin`,
-    SHELL: "/bin/zsh",
+    SHELL: isMac ? "/bin/zsh" : "/bin/bash",
+    ...(isMac ? {} : Object.fromEntries(["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"].flatMap((key) => process.env[key] ? [[key, process.env[key]]] : []))),
     USER: process.env.USER ?? "user",
     LOGNAME: process.env.USER ?? "user",
     TMPDIR: process.env.TMPDIR ?? "/tmp",
@@ -238,7 +242,7 @@ async function launchTestApp(fixture) {
       throw new Error(`app exited early (${child.exitCode ?? child.signalCode}): ${stderrChunks.join("")}`);
     }
     return existsSync(portFile) && Number(readFileSync(portFile, "utf8").split("\n")[0]);
-  });
+  }, 60000);
 
   const target = await until("app://nova/index.html target", async () => {
     const res = await fetch(`http://127.0.0.1:${port}/json/list`);
@@ -324,12 +328,10 @@ async function quitAnd(app, label, waitMs = 0) {
 
 try {
   await step("build and package test app", () => {
-    runNodeScript("scripts/build.mjs", ["--test"]);
     runNodeScript("scripts/package.mjs", ["--test"]);
   });
 
   await step("build and package release app", () => {
-    runNodeScript("scripts/build.mjs");
     runNodeScript("scripts/package.mjs");
   });
 
@@ -338,6 +340,7 @@ try {
   const app1 = await launchTestApp(f1);
 
   await step("renderer isolation and CSP hold", async () => {
+    assert.equal(await app1.js("window.nova.platform"), process.platform);
     assert.deepEqual(await app1.js("[typeof require, typeof process, typeof module, typeof window.nova]"), [
       "undefined",
       "undefined",
@@ -509,12 +512,13 @@ try {
       "task must stay running after cancel",
     );
 
-    // Keep choice: trigger window close, click Keep running -> window closes, app stays in tray.
+    // Keep closes into the Mac tray or minimizes the Linux window.
     // The user may think longer than the time the window has to show the question.
     await quitAnd(app1, "Keep running", 3600);
-    await until("window closed on keep", () => !app1.isOpen());
+    if (isMac) await until("window closed on keep", () => !app1.isOpen());
+    else assert.equal(await app1.js("Boolean(window.nova)"), true, "Linux keeps its window reachable without a tray");
     await sleep(400);
-    assert.equal(alive(app1.child.pid), true, "app must stay running in menu bar after keep");
+    assert.equal(alive(app1.child.pid), true, "app must stay running after keep");
 
     // SIGTERM: stops everything quietly with no question, leaves nothing running.
     const fullTree = [...beforeTree, ...processTree(app1.child.pid)];
@@ -599,6 +603,7 @@ try {
     child.stderr.on("data", (c) => stderr.push(c.toString("utf8")));
     const code = await new Promise((resolve) => child.once("exit", (c) => resolve(c)));
     assert.notEqual(code, 0, "release build must refuse --remote-debugging-port");
+    assert.match(stderr.join(""), /release builds do not allow remote debugging flags/, "must reject intentionally, not crash");
     assert.equal(existsSync(join(data, "DevToolsActivePort")), false, "must not open DevToolsActivePort");
   });
 

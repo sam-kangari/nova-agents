@@ -166,7 +166,9 @@ function showOrCreateWindow(): void {
     minWidth: 1000,
     minHeight: 700,
     title: "Nova Agents",
-    titleBarStyle: "hiddenInset",
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : {
+      icon: join(import.meta.dirname, "icon.png"),
+    }),
     backgroundColor: "#141413",
     webPreferences: {
       preload: join(import.meta.dirname, "preload.cjs"),
@@ -219,7 +221,9 @@ async function askNativeQuitDialog(): Promise<QuitChoice> {
     type: "warning" as const,
     message,
     detail:
-      "Keep running closes the window and keeps the team working from the menu bar. Stop and requeue stops the agents now.",
+      process.platform === "darwin"
+        ? "Keep running closes the window and keeps the team working from the menu bar. Stop and requeue stops the agents now."
+        : "Keep running minimizes the window and keeps the team working. Stop and requeue stops the agents now.",
     buttons: ["Keep running", "Stop and requeue", "Cancel"],
     defaultId: 0,
     cancelId: 2,
@@ -244,6 +248,11 @@ async function handleCloseOrQuit(): Promise<void> {
     const choice = await quitPrompt.ask();
     if (choice === null || choice === "cancel") return;
     if (choice === "keep") {
+      if (process.platform !== "darwin") {
+        showOrCreateWindow();
+        mainWindow?.minimize();
+        return;
+      }
       appTray?.show();
       if (mainWindow && !mainWindow.isDestroyed()) {
         forceClosing = true;

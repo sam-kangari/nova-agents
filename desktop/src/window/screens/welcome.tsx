@@ -1,4 +1,4 @@
-// Welcome: pick a project, and see which tools this Mac has.
+// Welcome: pick a project, and see which tools this computer has.
 import { useEffect, useRef, useState } from "react";
 import type { Bridge, Discovery, ProjectStatus, RecentProject } from "../../shared/types.ts";
 import { Brand, Icon } from "../components/icons.tsx";
@@ -143,7 +143,7 @@ export function Welcome({ bridge, onOpened }: { bridge: Bridge; onOpened: () => 
           </section>
           <section aria-labelledby="w-tools">
             <div className="row">
-              <h2 id="w-tools" className="grow">Tools on this Mac</h2>
+              <h2 id="w-tools" className="grow">Tools on this computer</h2>
               <button type="button" className="btn quiet" data-key="check" disabled={checking} onClick={check}>
                 <Icon name="retry" size={14} />{checking ? "Checking..." : "Check again"}
               </button>

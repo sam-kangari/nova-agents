@@ -1,0 +1,129 @@
+name: App release
+
+on:
+  push:
+    tags: ['app-v*']
+  pull_request:
+    paths: ['desktop/scripts/**', 'desktop/testing/**', 'desktop/package*.json', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, arch: arm64, platform: darwin, asset: Nova-Agents-mac-arm64.dmg }
+          - { os: macos-15-intel, arch: x64, platform: darwin, asset: Nova-Agents-mac-x64.dmg }
+          - { os: ubuntu-22.04, arch: x64, platform: linux, asset: nova-agents-linux-amd64.deb }
+          - { os: ubuntu-22.04-arm, arch: arm64, platform: linux, asset: nova-agents-linux-arm64.deb }
+    defaults:
+      run:
+        working-directory: desktop
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+          architecture: ${{ matrix.arch }}
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Verify release version and runner architecture
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const version = JSON.parse(readFileSync("package.json")).version;
+            if (process.env.GITHUB_REF_TYPE === "tag" && process.env.GITHUB_REF_NAME !== `app-v${version}`) throw new Error("Tag and package version differ");
+            if (process.arch !== process.env.TARGET_ARCH || process.platform !== process.env.TARGET_PLATFORM) throw new Error("Wrong build host");
+          '
+      - name: Install Linux build and display tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3 git libgtk-3-0 libnss3 libasound2 libgbm1 libxss1 xvfb xauth x11-utils
+      - name: Install dependencies and compile node-pty on Linux
+        run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Packaged app check (Mac)
+        if: runner.os == 'macOS'
+        run: npm run check
+      - name: Packaged app check (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run check
+      - name: Build installer
+        run: npm run dist -- --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+      - name: Install and start finished deb
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./out/installers/${{ matrix.asset }}
+          xvfb-run -a bash testing/installed-smoke.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: desktop/out/installers/${{ matrix.asset }}
+          if-no-files-found: error
+
+  windows-wsl2:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: nova-agents-linux-amd64.deb
+          path: artifacts
+      - name: Check WSL2 install and optional WSLg window
+        shell: pwsh
+        run: ./desktop/testing/wsl-smoke.ps1
+      - name: Save WSL evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-wsl2-evidence
+          path: wsl-logs/
+          if-no-files-found: warn
+
+  release:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*.*'
+          merge-multiple: true
+          path: release-assets
+      - name: Verify assets and write checksums
+        working-directory: release-assets
+        run: |
+          test "$(find . -type f | wc -l)" -eq 4
+          sha256sum Nova-Agents-mac-arm64.dmg Nova-Agents-mac-x64.dmg nova-agents-linux-amd64.deb nova-agents-linux-arm64.deb > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-release-assets
+          path: release-assets/*
+          if-no-files-found: error
+      - name: Create draft release for tag
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version=$(node -p 'require("./desktop/package.json").version')
+          test "$GITHUB_REF_NAME" = "app-v$version"
+          gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --draft --title "Nova Agents $version" --notes 'Mac installers and Linux packages. Windows (WSL2), beta. Mac builds are ad-hoc signed: first open may require System Settings > Privacy & Security > Open Anyway.'

@@ -16,12 +16,23 @@ export interface ShellOptions {
   env?: NodeJS.ProcessEnv;
 }
 
+export function loginShell(env = process.env): string {
+  if (env.SHELL && isAbsolute(env.SHELL) && isExecutable(env.SHELL)) return env.SHELL;
+  try {
+    const shell = userInfo().shell;
+    if (shell && isAbsolute(shell) && isExecutable(shell)) return shell;
+  } catch {
+    // Minimal Linux accounts may have no passwd entry.
+  }
+  return process.platform === "darwin" ? "/bin/zsh" : "/bin/bash";
+}
+
 /**
  * PATH as the user's interactive login shell sets it, or null if the shell fails
  * or hangs. This runs the user's startup files, the same as opening a terminal.
  */
 export async function loginShellPath(options: ShellOptions = {}): Promise<string | null> {
-  const shell = options.shell ?? (userInfo().shell || "/bin/zsh");
+  const shell = options.shell ?? loginShell(options.env);
   const script = `/usr/bin/printf '${MARK}'; /usr/bin/printenv PATH; /usr/bin/printf '${MARK}'`;
   const done = await runProcess(shell, ["-ilc", script], {
     env: options.env,
@@ -47,6 +58,7 @@ export function knownDirs(home = homedir()): string[] {
     "/opt/homebrew/bin",
     "/usr/local/bin",
     join(home, ".npm-global/bin"),
+    join(home, ".npm/bin"),
     join(home, ".volta/bin"),
     ...versions.map((version) => join(nvm, version, "bin")),
   ];

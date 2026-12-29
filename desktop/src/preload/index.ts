@@ -26,6 +26,7 @@ function listenVoid(channel: string): (listener: (value: void) => void) => () =>
 }
 
 const bridge: Bridge = {
+  platform: process.platform === "darwin" ? "darwin" : "linux",
   actions: {
     add: (task) => ipcRenderer.invoke(CH.actionAdd, task),
     edit: (id, changes) => ipcRenderer.invoke(CH.actionEdit, id, changes),

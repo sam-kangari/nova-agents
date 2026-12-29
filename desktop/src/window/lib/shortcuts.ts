@@ -65,6 +65,21 @@ export const SHORTCUTS: readonly ShortcutGroup[] = [
   },
 ];
 
+export function shortcutsForPlatform(platform: "darwin" | "linux"): readonly ShortcutGroup[] {
+  if (platform === "darwin") return SHORTCUTS;
+  return SHORTCUTS.map((group) => ({
+    ...group,
+    rows: group.rows.filter((row) => !row.does.startsWith("Hide this app")).map((row) => {
+      let keys = row.keys.map((key) => key.replaceAll("⌘", "Ctrl").replaceAll("⌃", "Ctrl")
+        .replaceAll("⌥", "Alt").replaceAll("⇧", "Shift").replaceAll("Return", "Enter"));
+      if (row.does === "Full screen") keys = ["F11"];
+      if (row.does === "Copy and paste") keys = ["Ctrl Shift C", "Ctrl Shift V"];
+      if (row.does === "Paste as plain text") keys = ["Ctrl Shift V"];
+      return { ...row, keys: [...new Set(keys)] };
+    }),
+  }));
+}
+
 /** The letter of a key that may act on a task, or null. Held and modified keys never do. */
 export function actionKey(event: {
   key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; repeat: boolean;

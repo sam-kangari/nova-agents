@@ -21,3 +21,17 @@ test("a and r act only as plain single presses", () => {
     assert.equal(press("a", { [held]: true }), null, held);
   }
 });
+
+test("Linux labels use its menu shortcuts and preserve terminal interrupt", async () => {
+  const { shortcutsForPlatform } = await import("../../src/window/lib/shortcuts.ts");
+  const groups = shortcutsForPlatform("linux");
+  for (const group of groups) {
+    const keys = group.rows.flatMap((row) => row.keys);
+    assert.deepEqual(keys, [...new Set(keys)], group.title);
+    assert.ok(keys.every((key) => !/[⌘⌃⌥⇧]/.test(key)));
+  }
+  assert.deepEqual(groups[3]!.rows[1]!.keys, ["Ctrl Shift C", "Ctrl Shift V"]);
+  assert.deepEqual(groups[0]!.rows.find((row) => row.does === "Full screen")!.keys, ["F11"]);
+  assert.ok(!groups[0]!.rows.some((row) => row.does.startsWith("Hide")));
+  assert.equal(shortcutsForPlatform("darwin"), SHORTCUTS);
+});

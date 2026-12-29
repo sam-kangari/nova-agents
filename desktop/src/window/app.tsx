@@ -114,7 +114,9 @@ function QuitQuestion({ bridge }: { bridge: Bridge }) {
       confirm({
         locked: true,
         title: running.length ? `${plural(running.length, "task is", "tasks are")} still running` : "Agents are still working",
-        text: "Keep running: the window closes and the team works on, from the menu bar. Stop and requeue: the agents stop now and these tasks wait in the queue.",
+        text: bridge.platform === "darwin"
+          ? "Keep running: the window closes and the team works on, from the menu bar. Stop and requeue: the agents stop now and these tasks wait in the queue."
+          : "Keep running: the window minimizes and the team works on. Stop and requeue: the agents stop now and these tasks wait in the queue.",
         list: running.length > 0 && (
           <ul className="alert-list">
             {running.map((t) => (

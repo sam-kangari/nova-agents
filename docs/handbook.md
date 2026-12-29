@@ -2,7 +2,9 @@
 
 A quick guide to running your agent team and using the dashboard.
 
-Want to see it first? Watch the [96-second video](nova-agents-tmux.mp4), with sound.
+Want to see it first? Watch the [video](nova-agents.mp4), with sound.
+
+Prefer a desktop window instead of `tmux`? See the [App guide](app.md).
 
 ## 1. What it is
 

@@ -156,7 +156,7 @@ function SendBack({ task }: { task: Task }) {
               else if (note.trim() && !locked) e.currentTarget.form!.requestSubmit();
             }
           }} />
-        <span id="note-hint" className="hint">A note is needed. Command and Return sends it.</span>
+        <span id="note-hint" className="hint">A note is needed. {document.documentElement.dataset.platform === "darwin" ? "Command" : "Ctrl"} and Return sends it.</span>
         {!shell.canWrite && !error && <span className="hint">{OFFLINE_MESSAGE}</span>}
         {error && <span className="error" role="alert">{error}</span>}
       </div>
