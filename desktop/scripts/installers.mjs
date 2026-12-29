@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { targetOptions } from "./target.mjs";
@@ -16,12 +17,20 @@ mkdirSync(out, { recursive: true });
 const stage = mkdtempSync(join(out, ".stage-"));
 try {
   if (platform === "darwin") {
-    cpSync(join(packaged, `${pkg.productName}.app`), join(stage, `${pkg.productName}.app`), { recursive: true });
+    // links inside the bundle must stay relative, or the app only opens on the machine that built it
+    execFileSync("ditto", [join(packaged, `${pkg.productName}.app`), join(stage, `${pkg.productName}.app`)]);
     symlinkSync("/Applications", join(stage, "Applications"));
     const dmg = join(out, `Nova-Agents-mac-${arch}.dmg`);
     execFileSync("hdiutil", ["create", "-ov", "-format", "UDZO", "-fs", "HFS+", "-volname", pkg.productName,
       "-srcfolder", stage, dmg], { stdio: "inherit" });
     execFileSync("hdiutil", ["verify", dmg], { stdio: "inherit" });
+    const mounted = mkdtempSync(join(tmpdir(), "nova-dmg-"));
+    execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", mounted, dmg]);
+    try {
+      execFileSync("codesign", ["--verify", "--deep", "--strict", join(mounted, `${pkg.productName}.app`)], { stdio: "inherit" });
+    } finally {
+      execFileSync("hdiutil", ["detach", "-quiet", mounted]);
+    }
     console.log(dmg);
   } else {
     const debArch = arch === "x64" ? "amd64" : "arm64";
@@ -30,7 +39,7 @@ try {
     mkdirSync(join(stage, "usr/bin"), { recursive: true });
     mkdirSync(join(stage, "usr/share/applications"), { recursive: true });
     mkdirSync(join(stage, "usr/share/icons/hicolor/512x512/apps"), { recursive: true });
-    cpSync(packaged, app, { recursive: true });
+    cpSync(packaged, app, { recursive: true, verbatimSymlinks: true });
     chmodSync(join(app, "chrome-sandbox"), 0o4755);
     chmodSync(join(app, "nova-agents-app"), 0o755);
     symlinkSync("/opt/nova-agents-app/nova-agents-app", join(stage, "usr/bin/nova-agents-app"));
