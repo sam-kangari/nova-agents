@@ -14,9 +14,8 @@ try {
   Invoke-Wsl --update
   Invoke-Wsl --set-default-version 2
   Invoke-Wsl --install --distribution Ubuntu --web-download --no-launch
-  Invoke-Wsl --set-version Ubuntu 2
   Invoke-Wsl --list --verbose
-  $workspace = (& wsl.exe -d Ubuntu -u root -- wslpath -a $env:GITHUB_WORKSPACE).Trim()
+  $workspace = (& wsl.exe -d Ubuntu -u root -- wslpath -a $env:GITHUB_WORKSPACE.Replace('\','/')).Trim()
   if ($LASTEXITCODE -ne 0 -or !$workspace) { throw 'Ubuntu did not start. No install or GUI checks were completed.' }
   $kernel = (& wsl.exe -d Ubuntu -u root -- uname -r) -join ''
   if ($kernel -notmatch 'WSL2') { throw "Expected a WSL2 kernel, got $kernel" }
