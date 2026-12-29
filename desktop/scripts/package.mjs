@@ -1,16 +1,17 @@
-// Packages out/app -> out/release (or out/app-test -> out/test with --test),
-// checks spawn-helper, flips Electron fuses, and ad-hoc signs the .app bundle.
+// Builds and packages the selected target, checks native files, and flips Electron fuses.
 import { flipFuses, FuseV1Options, FuseVersion } from "@electron/fuses";
 import { packager } from "@electron/packager";
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { targetOptions, checkNativeBinary } from "./target.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 process.chdir(root);
 
-const isTest = process.argv.includes("--test");
+const { platform, arch, isTest } = targetOptions();
+execFileSync(process.execPath, ["scripts/build.mjs", ...process.argv.slice(2)], { stdio: "inherit" });
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 const electronVersion = JSON.parse(readFileSync("node_modules/electron/package.json", "utf8")).version;
 const cacheRoot = join(root, ".cache", "electron");
@@ -28,7 +29,7 @@ function findCachedZipDir(dir, fileName) {
   return null;
 }
 
-const zipName = `electron-v${electronVersion}-darwin-${process.arch}.zip`;
+const zipName = `electron-v${electronVersion}-${platform}-${arch}.zip`;
 const cachedZipDir = findCachedZipDir(cacheRoot, zipName);
 
 const [dir] = await packager({
@@ -36,8 +37,10 @@ const [dir] = await packager({
   dir: isTest ? "out/app-test" : "out/app",
   out: isTest ? "out/test" : "out/release",
   overwrite: true,
-  platform: "darwin",
-  arch: process.arch,
+  platform,
+  arch,
+  executableName: platform === "linux" ? "nova-agents-app" : pkg.productName,
+  icon: join(root, isTest ? "out/app-test/dist" : "out/app/dist", platform === "darwin" ? "icon.icns" : "icon.png"),
   electronVersion,
   appVersion: pkg.version,
   appBundleId: "io.github.sam-kangari.nova-agents",
@@ -48,21 +51,18 @@ const [dir] = await packager({
   osxSign: false,
 });
 
-const appPath = join(dir, `${pkg.productName}.app`);
-
-// A wrong unpack pattern fails silently at build time and every pty spawn fails at run time.
-const helper = join(
-  appPath,
-  "Contents",
-  "Resources",
-  "app.asar.unpacked",
-  "node_modules",
-  "node-pty",
-  "prebuilds",
-  `darwin-${process.arch}`,
-  "spawn-helper",
-);
-accessSync(helper, constants.X_OK);
+const appPath = platform === "darwin" ? join(dir, `${pkg.productName}.app`) : join(dir, "nova-agents-app");
+const resources = platform === "darwin" ? join(appPath, "Contents", "Resources") : join(dir, "resources");
+const pty = join(resources, "app.asar.unpacked", "node_modules", "node-pty");
+const nativeDir = platform === "darwin" ? `prebuilds/darwin-${arch}` : "build/Release";
+checkNativeBinary(join(pty, nativeDir, "pty.node"), platform, arch);
+if (platform === "darwin") {
+  const helper = join(pty, nativeDir, "spawn-helper");
+  accessSync(helper, constants.X_OK);
+  checkNativeBinary(helper, platform, arch);
+} else {
+  accessSync(join(dir, "chrome-sandbox"), constants.X_OK);
+}
 
 await flipFuses(appPath, {
   version: FuseVersion.V1,
@@ -70,9 +70,11 @@ await flipFuses(appPath, {
   [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
   [FuseV1Options.EnableNodeCliInspectArguments]: false,
   [FuseV1Options.OnlyLoadAppFromAsar]: true,
-  [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
+  ...(platform === "darwin" ? { [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true } : {}),
 });
 
-execFileSync("codesign", ["--force", "--deep", "--sign", "-", appPath], { stdio: "inherit" });
-execFileSync("codesign", ["--verify", "--deep", "--strict", appPath], { stdio: "inherit" });
+if (platform === "darwin") {
+  execFileSync("codesign", ["--force", "--deep", "--sign", "-", appPath], { stdio: "inherit" });
+  execFileSync("codesign", ["--verify", "--deep", "--strict", appPath], { stdio: "inherit" });
+}
 console.log(appPath);

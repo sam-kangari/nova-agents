@@ -25,7 +25,7 @@ interface Proc {
 
 function processTable(): Proc[] {
   try {
-    return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,tty="], { encoding: "utf8" })
+    return execFileSync("/bin/ps", ["-A", "-o", "pid=,ppid=,tty="], { encoding: "utf8" })
       .trim()
       .split("\n")
       .filter(Boolean)
@@ -36,6 +36,23 @@ function processTable(): Proc[] {
   } catch {
     return [];
   }
+}
+
+export function processesToStop(table: readonly Proc[], ptyPid: number, appPid: number): Set<number> {
+  const tty = table.find((p) => p.pid === ptyPid)?.tty;
+  const hasTty = tty !== undefined && tty !== "" && !/^\?+$/.test(tty);
+  const doomed = new Set<number>([ptyPid]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const proc of table) {
+      const ours = doomed.has(proc.ppid) || (hasTty && proc.tty === tty);
+      if (ours && !doomed.has(proc.pid) && proc.pid !== appPid) {
+        doomed.add(proc.pid);
+        grew = true;
+      }
+    }
+  }
+  return doomed;
 }
 
 function signal(pid: number, name: NodeJS.Signals | 0): boolean {
@@ -331,19 +348,7 @@ export class ArchitectSession {
     this.undrawn = 0;
     this.paused = false;
 
-    const table = processTable();
-    const tty = table.find((p) => p.pid === pty.pid)?.tty;
-    const doomed = new Set<number>([pty.pid]);
-    for (let grew = true; grew; ) {
-      grew = false;
-      for (const proc of table) {
-        const ours = doomed.has(proc.ppid) || (tty !== undefined && tty !== "??" && proc.tty === tty);
-        if (ours && !doomed.has(proc.pid) && proc.pid !== process.pid) {
-          doomed.add(proc.pid);
-          grew = true;
-        }
-      }
-    }
+    const doomed = processesToStop(processTable(), pty.pid, process.pid);
 
     for (const pid of doomed) signal(pid, "SIGHUP");
     signal(-pty.pid, "SIGHUP");

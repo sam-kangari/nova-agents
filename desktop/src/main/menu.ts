@@ -1,4 +1,4 @@
-// Normal macOS application menu (with Edit roles for copy/paste) and menu bar tray.
+// Application menu and macOS menu bar tray.
 import { BrowserWindow, Menu, nativeImage, Tray } from "electron";
 import type { MenuItemConstructorOptions } from "electron";
 
@@ -68,6 +68,18 @@ export function installAppMenu(onRequestQuit: () => void): void {
       submenu: [{ label: "Keyboard Shortcuts", click: showShortcuts }],
     },
   ];
+  if (process.platform !== "darwin") {
+    template[0] = { label: "File", submenu: [
+      { label: "Quit Nova Agents", accelerator: "Ctrl+Q", click: onRequestQuit },
+    ] };
+    template[3] = { label: "Window", submenu: [{ role: "minimize", accelerator: "Ctrl+M" }] };
+    // Text fields handle standard shortcuts; the terminal needs Ctrl+C and Ctrl+A.
+    for (const item of template[1]!.submenu as MenuItemConstructorOptions[]) {
+      item.registerAccelerator = item.role === "copy" || item.role === "paste";
+      if (item.role === "copy") item.accelerator = "Ctrl+Shift+C";
+      if (item.role === "paste") item.accelerator = "Ctrl+Shift+V";
+    }
+  }
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 

@@ -119,6 +119,6 @@ esac`,
 
 /** Processes whose command line mentions this folder. */
 export function processesUnder(folder: string): string[] {
-  const list = execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" });
+  const list = execFileSync("ps", ["-A", "-ww", "-o", "pid=,command="], { encoding: "utf8" });
   return list.split("\n").filter((line) => line.includes(folder));
 }

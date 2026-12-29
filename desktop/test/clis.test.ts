@@ -108,3 +108,15 @@ test("prefers the newest nvm version", (t) => {
   const versions = knownDirs(home).filter((dir) => dir.includes(".nvm")).map((dir) => dir.split("/").at(-2));
   assert.deepEqual(versions, ["v22.1.0", "v10.0.0", "v9.0.0"]);
 });
+
+test("uses the configured executable shell and includes npm global folders", async (t) => {
+  const { home, shell } = setup(t);
+  script(shell, ":");
+  const { loginShell } = await import("../src/core/clis.ts");
+  assert.equal(loginShell({ SHELL: shell }), shell);
+  assert.notEqual(loginShell({ SHELL: "relative-shell" }), "relative-shell");
+  assert.notEqual(loginShell({ SHELL: "/missing-shell" }), "/missing-shell");
+  for (const folder of [".local/bin", ".npm-global/bin", ".npm/bin"]) {
+    assert.ok(knownDirs(home).includes(join(home, folder)));
+  }
+});

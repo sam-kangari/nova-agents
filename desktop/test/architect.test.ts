@@ -74,3 +74,24 @@ test("a flood keeps the newest output without stalling", () => {
   assert.ok(Buffer.byteLength(history) > MAX_HISTORY_BYTES - 2048);
   assert.ok(history.endsWith("the end"));
 });
+
+
+test("cleanup never groups unrelated processes by a missing Linux or Mac terminal", async () => {
+  const { processesToStop } = await import("../src/main/architect.ts");
+  for (const tty of ["?", "??", ""]) {
+    const table = [
+      { pid: 1, ppid: 0, tty },
+      { pid: 10, ppid: 1, tty },
+      { pid: 20, ppid: 10, tty },
+      { pid: 30, ppid: 20, tty },
+      { pid: 40, ppid: 1, tty },
+    ];
+    assert.deepEqual([...processesToStop(table, 20, 10)], [20, 30]);
+  }
+  assert.deepEqual([...processesToStop([
+    { pid: 20, ppid: 10, tty: "pts/2" },
+    { pid: 30, ppid: 1, tty: "pts/2" },
+    { pid: 10, ppid: 1, tty: "pts/2" },
+    { pid: 40, ppid: 1, tty: "pts/3" },
+  ], 20, 10)], [20, 30]);
+});

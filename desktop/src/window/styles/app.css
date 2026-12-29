@@ -464,3 +464,7 @@ summary { cursor: pointer; font-weight: 600; color: var(--accent); }
 }
 
 .error-screen { display: grid; gap: var(--s3); justify-items: center; max-width: 480px; }
+
+html[data-platform="linux"] .lights-room,
+html[data-platform="linux"] .welcome-drag { display: none; }
+html[data-platform="linux"] .drag { -webkit-app-region: no-drag; }

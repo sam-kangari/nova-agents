@@ -2,11 +2,13 @@
 import { build } from "esbuild";
 import { accessSync, chmodSync, constants, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { targetOptions, checkNativeBinary } from "./target.mjs";
+import { makeIcon } from "./icon.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 process.chdir(root);
 
-const isTest = process.argv.includes("--test");
+const { platform, arch, isTest } = targetOptions();
 const stage = isTest ? "out/app-test" : "out/app";
 
 rmSync(stage, { recursive: true, force: true });
@@ -76,15 +78,20 @@ writeFileSync(
 
 // Ship only what node-pty needs at run time on this architecture.
 const pty = `${stage}/node_modules/node-pty`;
-for (const part of ["package.json", "LICENSE", "lib", `prebuilds/darwin-${process.arch}`]) {
+const nativeDir = platform === "darwin" ? `prebuilds/darwin-${arch}` : "build/Release";
+for (const part of ["package.json", "LICENSE", "lib", nativeDir]) {
   cpSync(`node_modules/node-pty/${part}`, `${pty}/${part}`, {
     recursive: true,
     filter: (src) => !/\.(map|test\.js)$/.test(src),
   });
 }
 
-// node-pty 1.1.0 ships spawn-helper without the execute bit; without this every spawn fails.
-const helper = `${pty}/prebuilds/darwin-${process.arch}/spawn-helper`;
-chmodSync(helper, 0o755);
-accessSync(helper, constants.X_OK);
+checkNativeBinary(`${pty}/${nativeDir}/pty.node`, platform, arch);
+if (platform === "darwin") {
+  const helper = `${pty}/${nativeDir}/spawn-helper`;
+  chmodSync(helper, 0o755);
+  accessSync(helper, constants.X_OK);
+  checkNativeBinary(helper, platform, arch);
+}
+makeIcon(`${stage}/dist`, platform);
 console.log(stage);

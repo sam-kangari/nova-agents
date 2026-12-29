@@ -387,6 +387,7 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
   };
 
   fake.bridge = {
+    platform: "darwin",
     actions,
     board: { current: () => Promise.resolve(boardState()), onChange: board.on },
     team: {

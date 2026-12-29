@@ -10,6 +10,7 @@ import "./styles/app.css";
 import "./styles/nudges.css";
 
 export function render(bridge: Bridge, start?: Start): void {
+  document.documentElement.dataset.platform = bridge.platform;
   createRoot(document.getElementById("app")!).render(
     <ErrorScreen>
       <App bridge={bridge} start={start} />
