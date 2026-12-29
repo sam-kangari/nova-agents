@@ -242,7 +242,7 @@ async function launchTestApp(fixture) {
       throw new Error(`app exited early (${child.exitCode ?? child.signalCode}): ${stderrChunks.join("")}`);
     }
     return existsSync(portFile) && Number(readFileSync(portFile, "utf8").split("\n")[0]);
-  });
+  }, 60000);
 
   const target = await until("app://nova/index.html target", async () => {
     const res = await fetch(`http://127.0.0.1:${port}/json/list`);
