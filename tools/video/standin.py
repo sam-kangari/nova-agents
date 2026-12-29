@@ -15,26 +15,45 @@ from pathlib import Path
 NAME = Path(sys.argv[0]).name
 GATES = Path(__file__).resolve().parent.parent / ".gates"
 
+# (agent, title, file, index of the task it waits for)
 TASKS = [
-    ("codex", "Gift card model and balance", "shop/giftcards.py", []),
-    ("sonnet", "Redeem a gift card at checkout", "shop/checkout.py", []),
-    ("gemini", "Gift card page with buy button", "templates/giftcard.html", []),
-    ("codex", "Tests for the gift card balance", "tests/test_giftcards.py", ["--deps", "T-0001"]),
+    ("codex", "Gift card model and balance", "shop/giftcards.py", None),
+    ("sonnet", "Redeem a gift card at checkout", "shop/checkout.py", None),
+    ("gemini", "Gift card page with buy button", "templates/giftcard.html", None),
+    ("codex", "Tests for the gift card balance", "tests/test_giftcards.py", 0),
 ]
 
+# the app has no background Claude worker, and a board worth looking at
+APP_TASKS = [
+    ("codex", "Redeem a gift card at checkout", "shop/checkout.py", None),
+    ("gemini", "Gift card page with buy button", "templates/giftcard.html", None),
+    ("codex", "Gift card model and balance", "shop/giftcards.py", None),
+    ("gemini", "Help page for gift cards", "templates/help.html", None),
+    ("codex", "Tests for the gift card balance", "tests/test_giftcards.py", 2),
+]
+
+# what a worker reads, writes and reports, by task title
 WORK = {
-    "T-0001": ("shop/models.py", "shop/giftcards.py",
-               'class GiftCard:\n    def __init__(self, code, cents):\n        self.code, self.cents = code, cents\n',
-               "Added a gift card with a code and a balance."),
-    "T-0002": ("shop/checkout.py", "shop/checkout.py",
-               'def total(cart, card=None):\n    due = sum(cart)\n    return max(0, due - card.cents) if card else due\n',
-               "Checkout takes a gift card off the total. It never goes below zero."),
-    "T-0003": ("templates/base.html", "templates/giftcard.html",
-               '<h1>Gift cards</h1>\n<button>Buy a gift card</button>\n',
-               "New gift card page with a buy button."),
-    "T-0004": ("shop/giftcards.py", "tests/test_giftcards.py",
-               'from shop.giftcards import GiftCard\n\n\ndef test_balance():\n    assert GiftCard("A1", 500).cents == 500\n',
-               "Added tests for the balance."),
+    "Gift card model and balance": (
+        "shop/models.py", "shop/giftcards.py",
+        'class GiftCard:\n    def __init__(self, code, cents):\n        self.code, self.cents = code, cents\n',
+        "Added a gift card with a code and a balance."),
+    "Redeem a gift card at checkout": (
+        "shop/checkout.py", "shop/checkout.py",
+        'def total(cart, card=None):\n    due = sum(cart)\n    return max(0, due - card.cents) if card else due\n',
+        "Checkout takes a gift card off the total. It never goes below zero."),
+    "Gift card page with buy button": (
+        "templates/base.html", "templates/giftcard.html",
+        '<h1>Gift cards</h1>\n<button>Buy a gift card</button>\n',
+        "New gift card page with a buy button."),
+    "Tests for the gift card balance": (
+        "shop/giftcards.py", "tests/test_giftcards.py",
+        'from shop.giftcards import GiftCard\n\n\ndef test_balance():\n    assert GiftCard("A1", 500).cents == 500\n',
+        "Added tests for the balance."),
+    "Help page for gift cards": (
+        "templates/base.html", "templates/help.html",
+        '<h1>Gift card help</h1>\n<p>Type your code at checkout.</p>\n',
+        "New help page that says how to use a code."),
 }
 
 REWORK = ("templates/giftcard.html", "templates/giftcard.html",
@@ -70,13 +89,19 @@ def architect():
     wait_for("plan")
     say("I read the shop. I will split the goal")
     say("into small tasks, one owner per file.\n", 0.6)
-    for lane, title, files, extra in TASKS:
+    tasks, pause = (APP_TASKS, 0.45) if os.environ.get("DEMO_STORY") == "app" else (TASKS, 0.9)
+    ids, waits = [], ""
+    for lane, title, files, after in tasks:
+        extra = [] if after is None else ["--deps", ids[after]]
         say("\033[2m$ orch add --to %s\033[0m" % lane)
         tid = orch("add", "--to", lane, "--title", title, "--files", files,
                    "--body", "Part of: %s." % goal, "--accept", "python3 -m unittest", *extra)
-        say("  \033[1;32m%s\033[0m %s" % (tid, title), 0.9)
-    say("\nFour tasks are on the board.")
-    say("T-0004 waits until T-0001 is approved.\n")
+        say("  \033[1;32m%s\033[0m %s" % (tid, title), pause)
+        if extra:
+            waits = "%s waits until %s is approved." % (tid, extra[1])
+        ids.append(tid)
+    say("\n%s tasks are on the board." % {4: "Four", 5: "Five"}[len(ids)])
+    say(waits + "\n")
     orch("hb", "architect", "--status", "working", "--model", "stand-in", "--note", "watching the board")
     state = Path(os.environ["ORCH_HOME"]) / "state" / "tasks"
     seen, beat = {}, time.time()
@@ -103,7 +128,9 @@ def worker():
     prompt = sys.argv[-1]
     tid = re.search(r"# YOUR TASK \((T-\d+)\)", prompt).group(1)
     again = "CHANGES REQUESTED" in prompt
-    read, write, content, summary = REWORK if again else WORK[tid]
+    title = re.search(r"^Title *: *(.+?) *$", prompt.split("# YOUR TASK", 1)[1], re.M).group(1)
+    other = ("shop/models.py", "docs/%s.md" % tid, "# %s\n" % title, "Done.")
+    read, write, content, summary = REWORK if again else WORK.get(title, other)
     stream = NAME == "claude"
 
     def emit(block):

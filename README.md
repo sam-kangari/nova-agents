@@ -2,17 +2,21 @@
 
 One terminal where a lead agent (Claude Code, Codex, or Gemini) plans and reviews while Codex, Gemini, Sonnet, and any custom or local agents build in parallel on a shared task board.
 
-[![Watch Nova Agents at work in a terminal](docs/nova-agents-tmux.png)](docs/nova-agents-tmux.mp4)
+[![Watch Nova Agents at work in the terminal and desktop app](docs/nova-agents.png)](docs/nova-agents.mp4)
 
-*Click the picture to watch the 96-second video, with sound. It shows the real app, recorded with stand-in agents.*
+*Click the picture to watch the video, with sound. It shows the terminal dashboard and the desktop app, recorded with stand-in agents.*
 
 ## Why
 
-Running multiple coding CLIs across separate tabs quickly turns into copy-pasting context and resolving file conflicts. Nova Agents puts a lead architect in one pane, headless worker lanes in parallel panes, a live terminal dashboard with animated agent cards and a settings screen, and a plain JSON task bus in `.orchestra/state/`. The architect splits work with explicit file ownership, workers execute and submit results for review, and you stay in control from one tmux window.
+Running multiple coding CLIs across separate tabs quickly turns into copy-pasting context and resolving file conflicts. Nova Agents puts a lead architect in one place, background worker agents in parallel, a shared task board in `.orchestra/state/`, and live logs. You can run it in a terminal (`nova-agents`) or in the desktop app (`Nova Agents`). The architect splits work with explicit file ownership, workers build and submit results for review, and you stay in control.
 
-## Quick start
+## Install
 
-Run these three commands inside your project directory:
+Pick either the terminal version or the desktop app. Both share the same `.orchestra` project engine.
+
+### Option 1: Terminal
+
+Run these three commands inside your git project directory:
 
 ```bash
 git clone https://github.com/sam-kangari/nova-agents.git .orchestra
@@ -20,15 +24,92 @@ bash .orchestra/install.sh
 nova-agents "add tests and health check endpoint"
 ```
 
-If `~/.local/bin` was not already on your `PATH`, reload your shell (`source ~/.zshrc`) before running `nova-agents`.
+If `~/.local/bin` was not already on your `PATH`, reload your shell (`source ~/.zshrc` or open a new terminal) before running `nova-agents`.
+
+### Option 2: App
+
+[![Watch the Nova Agents app and its Kanban board](docs/nova-agents-app.png)](docs/nova-agents-app.mp4)
+
+*Click the picture to watch the app video, with sound: the Kanban board, adding tasks, and reviewing the work.*
+
+| System | Download | First start |
+|---|---|---|
+| Mac (Apple Silicon) | [Nova-Agents-mac-arm64.dmg](https://github.com/sam-kangari/nova-agents/releases/latest/download/Nova-Agents-mac-arm64.dmg) | Drag to Applications, open, allow in System Settings |
+| Mac (Intel) | [Nova-Agents-mac-x64.dmg](https://github.com/sam-kangari/nova-agents/releases/latest/download/Nova-Agents-mac-x64.dmg) | Drag to Applications, open, allow in System Settings |
+| Windows (WSL2), beta | [nova-agents-linux-amd64.deb](https://github.com/sam-kangari/nova-agents/releases/latest/download/nova-agents-linux-amd64.deb) | Install in Ubuntu WSL2 with `apt`, run `nova-agents-app` |
+| Windows on ARM (WSL2), beta | [nova-agents-linux-arm64.deb](https://github.com/sam-kangari/nova-agents/releases/latest/download/nova-agents-linux-arm64.deb) | Install in Ubuntu WSL2 with `apt`, run `nova-agents-app` |
+| Linux (Ubuntu or Debian, x64) | [nova-agents-linux-amd64.deb](https://github.com/sam-kangari/nova-agents/releases/latest/download/nova-agents-linux-amd64.deb) | `sudo apt install ./nova-agents-linux-amd64.deb`, run `nova-agents-app` |
+| Linux (Ubuntu or Debian, ARM64) | [nova-agents-linux-arm64.deb](https://github.com/sam-kangari/nova-agents/releases/latest/download/nova-agents-linux-arm64.deb) | `sudo apt install ./nova-agents-linux-arm64.deb`, run `nova-agents-app` |
+
+#### Mac
+
+1. Download [Nova-Agents-mac-arm64.dmg](https://github.com/sam-kangari/nova-agents/releases/latest/download/Nova-Agents-mac-arm64.dmg) for Apple Silicon or [Nova-Agents-mac-x64.dmg](https://github.com/sam-kangari/nova-agents/releases/latest/download/Nova-Agents-mac-x64.dmg) for Intel. Not sure which Mac you have? Open the **Apple menu > About This Mac**. "Chip" with Apple M1, M2, M3, or M4 means Apple Silicon; "Processor" with Intel means Intel.
+2. Open the DMG and drag **Nova Agents** into **Applications**.
+3. Open **Nova Agents**. It is not notarized by Apple, so macOS blocks the first open.
+4. Open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**. You only need to do this once.
+
+You can also verify your download against [SHA256SUMS.txt](https://github.com/sam-kangari/nova-agents/releases/latest/download/SHA256SUMS.txt) or [build the app from source](desktop/README.md).
+
+#### Windows (WSL2), beta
+
+The app runs inside WSL2 and opens as a normal Windows window. It works on Windows 11, or on Windows 10 with WSL installed from the Microsoft Store.
+
+1. Open PowerShell or Windows Terminal and install Ubuntu in WSL2:
+   ```powershell
+   wsl --install -d Ubuntu
+   ```
+   Restart Windows if asked, then finish creating your Ubuntu user.
+2. Open Ubuntu and download the `.deb` file (use `nova-agents-linux-arm64.deb` on Windows on ARM):
+   ```bash
+   curl -LO https://github.com/sam-kangari/nova-agents/releases/latest/download/nova-agents-linux-amd64.deb
+   ```
+3. Install it:
+   ```bash
+   sudo apt update
+   sudo apt install ./nova-agents-linux-amd64.deb
+   ```
+4. Start the app by running `nova-agents-app` in Ubuntu, or open **Nova Agents** from the Windows Start menu.
+5. Install and sign in to your coding agent CLIs (`claude`, `codex`, `agy`) inside Ubuntu WSL2 too. Keep your project folders in the WSL file system (for example `~/projects/my-app`), not under `/mnt/c`.
+
+#### Linux (Ubuntu or Debian)
+
+1. Download [nova-agents-linux-amd64.deb](https://github.com/sam-kangari/nova-agents/releases/latest/download/nova-agents-linux-amd64.deb) (or [nova-agents-linux-arm64.deb](https://github.com/sam-kangari/nova-agents/releases/latest/download/nova-agents-linux-arm64.deb) for ARM64).
+2. Install it:
+   ```bash
+   sudo apt install ./nova-agents-linux-amd64.deb
+   ```
+3. Start the app by running `nova-agents-app` or opening **Nova Agents** from your app launcher.
+
+#### Prepare your project and start (all systems)
+
+The app shows setup steps for new folders and does not modify your project for you. Before opening a project in the app:
+
+1. In a terminal (inside Ubuntu WSL2 on Windows), open your git project folder and install `.orchestra`:
+   ```bash
+   git clone https://github.com/sam-kangari/nova-agents.git .orchestra
+   bash .orchestra/install.sh
+   ```
+2. Open that folder in the Nova Agents app.
+3. Click **Start team** in the left sidebar.
+4. Type a goal for the architect on the **Team** screen, or click **New task** (`N`) to add a task yourself.
+
+## What the app does
+
+- **Kanban board**: View tasks across `Queued`, `Running`, `Review`, `Needs help`, and `Done` (plus a toggle for cancelled tasks). Add tasks, open any card to edit it, drag queued tasks to reorder them, or drop a queued task onto an agent chip at the top to hand it over. Right-click a card (or press `Shift+F10`) for its menu, and in review click **Approve** (`A`) or **Send back** (`R`) with a note.
+- **Live agents**: See whether each agent is `Working`, `Free`, or `Off`, along with its active task, elapsed time, and latest output line. Tasks waiting on you appear in **Needs you**.
+- **Architect terminal**: Chat directly with the architect (`claude`, `codex`, or `gemini`) in an embedded terminal, send goals from the box below it, and review messages from agents with **Send** or **Dismiss**.
+- **Results and changed files**: Open any task to read its `Brief`, watch the `Live log` (newest 256 KB), inspect `Changes` (a best-guess git diff capped at 1 MB), read the structured `Result`, and check `History`.
+- **Models**: Switch the architect provider (`claude`, `codex`, `gemini`), turn worker agents on or off, set models for `low`, `medium`, and `high` effort, and add local Ollama or LM Studio models (up to 8 agents total).
+- **Claude workers in the app**: Background Claude workers stay off in the desktop app. Claude works interactively as the architect in the app's terminal, while Codex, Gemini, and local models run tasks in the background. To run background Claude workers, use the terminal version (`nova-agents`).
 
 New to Nova Agents?
 
 - [Catalog](docs/catalog.pdf): what it is, how it works, and its good sides, in a few pages.
-- [Handbook](docs/handbook.md): set it up in 5 minutes, every keyboard shortcut, and how to do common things.
-- [Mac app preview](desktop/README.md): the same team in a window, with its own shortcuts sheet (press `?`).
+- [App guide](docs/app.md): full guide for installing, using, and troubleshooting the desktop app.
+- [Handbook](docs/handbook.md): set up the terminal version in 5 minutes, keyboard shortcuts, and common tasks.
+- [Desktop developer guide](desktop/README.md): build, test, and package the Electron app from source.
 
-In review, press `a` to approve a task or `r` to send it back with a note. Press `s` to see how much time the agents spent, and run `orch reset --yes` to start from zero. The old board stays in `.orchestra/archive/`.
+In the terminal dashboard, press `a` to approve a task or `r` to send it back with a note. Press `s` to see how much time the agents spent, and run `orch reset --yes` to start from zero. The old board stays in `.orchestra/archive/`.
 
 ## Requirements and logins
 
@@ -162,16 +243,18 @@ Task lifecycle: `queued -> running -> review -> done` (or `blocked`, `failed`, `
 
 ## Windows via WSL2
 
-Use WSL2 (Ubuntu). Inside WSL, `tmux`, `bash`, `python3`, and the agent CLIs run the same as on macOS and Linux. Keep your project inside the WSL filesystem (`~/projects/...`), not under `/mnt/c`, to avoid slow git and file operations across the Windows boundary. Run `bash .orchestra/install.sh` inside WSL from Windows Terminal.
+Use WSL2 (Ubuntu). Both the `nova-agents-app` desktop app (beta, via WSLg) and the `nova-agents` terminal version run inside WSL2 the same way as on Linux. Keep your project inside the WSL filesystem (`~/projects/...`), not under `/mnt/c`, to avoid slow git and file operations across the Windows boundary. Run `bash .orchestra/install.sh` inside Ubuntu WSL2 from Windows Terminal.
 
 Native Windows without WSL is not supported because there is no `tmux` and `orch` relies on Unix file locking.
 
 ## Documentation
 
-- [docs/handbook.md](docs/handbook.md): 5-minute guide and keyboard cheat sheet
+- [docs/app.md](docs/app.md): desktop app guide and troubleshooting
+- [docs/handbook.md](docs/handbook.md): 5-minute terminal guide and keyboard cheat sheet
 - [docs/commands.md](docs/commands.md): `nova-agents` and `orch` CLI reference
 - [docs/configuration.md](docs/configuration.md): `config.sh`, `settings.json`, and precedence
 - [docs/architecture.md](docs/architecture.md): board files, task lifecycle, and worker loop
+- [desktop/README.md](desktop/README.md): building and packaging the desktop app from source
 
 ## Contributing
 

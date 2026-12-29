@@ -17,10 +17,21 @@
   #caption { font-size: 38px; font-weight: 600; white-space: nowrap; }
   #keys { display: flex; gap: 12px; }
   kbd { min-width: 68px; padding: 8px 18px 10px; text-align: center; font: 600 32px Menlo, monospace; color: #10141c; background: #f2f4f8; border-radius: 10px; box-shadow: 0 5px 0 #7d879c; }
+  #app { position: absolute; top: 0; left: 0; width: 1920px; height: 968px; overflow: hidden; display: none; background: #14161b; }
+  #view { position: absolute; top: 0; left: 0; width: 1920px; height: 967.5px; transform-origin: 0 0; }
+  #shot { display: block; width: 1920px; height: 967.5px; }
+  #ghost { position: absolute; display: none; opacity: 0.85; border-radius: 10px; transform: rotate(2deg); box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6); outline: 2px solid #9db0ff; background-repeat: no-repeat; }
+  #ripple { position: absolute; display: none; border-radius: 50%; border: 5px solid #4fd8e8; }
+  #pointer { position: absolute; display: none; width: 36px; height: 52px; margin: -3px 0 0 -3px; transform-origin: 3px 3px; filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.55)); }
   #card { position: absolute; inset: 0; z-index: 40; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 34px; background: #0d1017; text-align: center; }
   #card h1 { font-size: 112px; letter-spacing: -1px; }
   #card h1 b { color: #4fd8e8; }
   #card h2 { font-size: 46px; font-weight: 500; color: #c3cad8; }
+  #card h3 { font-size: 84px; font-weight: 700; letter-spacing: -0.5px; }
+  #card p.apps { font: 600 40px -apple-system, "Helvetica Neue", sans-serif; color: #e8ebf2; margin-top: 18px; }
+  #card ul { list-style: none; display: flex; gap: 24px; font-size: 40px; font-weight: 600; }
+  #card ul li { margin: 0; padding: 22px 36px; }
+  #card ul li::before { content: none; }
   #card small { margin-top: 56px; font-size: 26px; color: #8e98ac; }
   #card ol { list-style: none; counter-reset: step; text-align: left; font: 34px Menlo, monospace; }
   #card li { counter-increment: step; margin: 18px 0; padding: 20px 32px; background: #161b26; border: 2px solid #2b3345; border-radius: 12px; }
@@ -32,6 +43,12 @@
 </head>
 <body>
 <div id="screen"><div id="term"><div id="box"></div></div></div>
+<div id="app"><div id="view">
+  <img id="shot" alt="">
+  <div id="ghost"></div>
+  <div id="ripple"></div>
+  <svg id="pointer" viewBox="0 0 24 35"><path d="M2 2v26l6.4-5.8 4.3 10.1 5.3-2.3-4.3-9.8h8.6z" fill="#fff" stroke="#10141c" stroke-width="1.8" stroke-linejoin="round"/></svg>
+</div></div>
 <div id="bar"><div id="caption"></div><div id="keys"></div></div>
 <div id="card"></div>
 <div id="play"></div>
@@ -65,11 +82,50 @@
     return lines.join("\n");
   }
 
+  // positions come in the app window's own pixels
+  const SCALE = 1.5;
+  const place = (element, x, y, w, h) => Object.assign(element.style, { display: "block", left: `${x * SCALE}px`, top: `${y * SCALE}px`, width: w && `${w * SCALE}px`, height: h && `${h * SCALE}px` });
+  const hide = (id) => (document.getElementById(id).style.display = "none");
+
+  async function showApp(app) {
+    document.getElementById("app").style.display = app ? "block" : "none";
+    if (!app) return;
+    const shot = document.getElementById("shot");
+    if (shot.getAttribute("src") !== app.frame) {
+      shot.src = app.frame;
+      await shot.decode();
+    }
+    const { s, x, y } = app.view;
+    document.getElementById("view").style.transform = `translate(${x}px, ${y}px) scale(${s})`;
+
+    const ghost = document.getElementById("ghost");
+    if (app.ghost) {
+      const { rect, frame, at } = app.ghost;
+      place(ghost, at.x, at.y, rect.w, rect.h);
+      ghost.style.backgroundImage = `url("${frame}")`;
+      ghost.style.backgroundSize = "1920px 967.5px";
+      ghost.style.backgroundPosition = `${-rect.x * SCALE}px ${-rect.y * SCALE}px`;
+    } else hide("ghost");
+
+    const ripple = document.getElementById("ripple");
+    if (app.ripple) {
+      const { x: cx, y: cy, k, right } = app.ripple;
+      const size = (14 + 30 * k) / s;
+      place(ripple, cx - size / 2, cy - size / 2, size, size);
+      Object.assign(ripple.style, { opacity: 1 - k * k, borderColor: right ? "#f0c45a" : "#4fd8e8", boxSizing: "border-box" });
+    } else hide("ripple");
+
+    const pointer = document.getElementById("pointer");
+    if (app.pointer) {
+      Object.assign(pointer.style, { display: "block", left: `${app.pointer.x * SCALE}px`, top: `${app.pointer.y * SCALE}px`, transform: `scale(${1 / s})` });
+    } else hide("pointer");
+  }
+
   async function show(state) {
-    const cell = term._core._renderService.dimensions.css.cell;
     const box = document.getElementById("box");
     box.style.display = state.box ? "block" : "none";
     if (state.box) {
+      const cell = term._core._renderService.dimensions.css.cell;
       box.style.left = `${state.box.x * cell.width - 4}px`;
       box.style.top = `${state.box.y * cell.height}px`;
       box.style.width = `${state.box.w * cell.width + 8}px`;
@@ -81,6 +137,7 @@
     card.style.display = state.card ? "flex" : "none";
     card.innerHTML = state.card ?? "";
     document.getElementById("play").style.display = state.play ? "block" : "none";
+    await showApp(state.app);
     await painted();
   }
 </script>
