@@ -184,6 +184,19 @@ subprocess.run([sys.executable, str(Path(os.environ["ORCH_HOME"]) / "bin/orch"),
                  ORCH_ARCHITECT_PROVIDER="claude", CLAUDE_CODE_SESSION_ID="used-chat")
         self.assertEqual([chat["id"] for chat in self.chats()], ["used-chat"])
 
+    def without_settings(self, argv, provider="codex"):
+        """The arguments without the ones that give Codex its project, which must be there."""
+        kept, passed = [], []
+        for arg in argv:
+            if arg.startswith("shell_environment_policy.set."):
+                self.assertEqual(kept.pop(), "-c")
+                passed.append(arg)
+            else:
+                kept.append(arg)
+        home = "shell_environment_policy.set.ORCH_HOME=" + json.dumps(str(self.ws["kit"]))
+        self.assertEqual(home in passed, provider == "codex")
+        return kept
+
     def test_resume_arguments_for_all_providers_and_custom_commands(self):
         for provider, name in (("claude", "claude"), ("codex", "codex"), ("gemini", "agy")):
             for custom in (False, True):
@@ -204,7 +217,7 @@ subprocess.run([sys.executable, str(Path(os.environ["ORCH_HOME"]) / "bin/orch"),
                         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
                         record = self.read_records(self.ws)[-1]
                         self.assertEqual(record["cli"], name)
-                        argv = record["argv"]
+                        argv = self.without_settings(record["argv"], provider)
                         flag = {"claude": "--resume", "codex": "resume", "gemini": "--conversation"}[provider]
                         self.assertEqual(argv[argv.index(flag) + 1], chat_id)
                         self.assertNotIn("--session-id", argv)
@@ -239,7 +252,7 @@ subprocess.run([sys.executable, str(Path(os.environ["ORCH_HOME"]) / "bin/orch"),
         result = self.launch("Next", ORCH_FRONTEND="app", ORCH_ARCHITECT_RESUME="saved",
                              ORCH_PROJECT_ROOT=str(self.ws["home"]))
         self.assertEqual(result.returncode, 0, result.stderr)
-        argv = self.read_records(self.ws)[-1]["argv"]
+        argv = self.without_settings(self.read_records(self.ws)[-1]["argv"])
         self.assertEqual(argv[4:], ["resume", "--model", "chosen", "-c", "model_reasoning_effort=high",
                                     "--add-dir", str(self.ws["kit"]), "saved", "--", "Next"])
 

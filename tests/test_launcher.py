@@ -506,6 +506,11 @@ class ArchitectTests(LauncherWorkspaceMixin, unittest.TestCase):
         self.assertEqual(argv[argv.index("--model") + 1], "gpt-6-astra")
         self.assertIn("-c", argv)
         self.assertIn("model_reasoning_effort=high", argv)
+        passed = dict(arg[len("shell_environment_policy.set."):].split("=", 1)
+                      for arg in argv if arg.startswith("shell_environment_policy.set."))
+        for name, value in (("ORCH_HOME", str(ws["kit"])), ("ORCH_AGENT", "architect"),
+                            ("ORCH_ARCHITECT_PROVIDER", "codex"), ("ORCH_ARCHITECT_TITLE", "add health endpoint")):
+            self.assertEqual(json.loads(passed[name]), value)
 
         init_prompt = argv[-1]
         self.assertIn("claude/skills/orchestrator/SKILL.md", init_prompt)
