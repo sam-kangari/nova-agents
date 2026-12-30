@@ -610,6 +610,99 @@ window.BOARD = {
   }
  ]
 };
+// Runs, notes and older tasks, for the Conversation and the History of the preview.
+(function () {
+  const board = window.BOARD;
+  const now = board.now;
+  const HOUR = 3600;
+  const DAY = 86400;
+  const byId = (id) => board.tasks.find((task) => task.id === id);
+  const run = (agent, model, started, seconds, outcome, result) =>
+    ({ agent, model, effort: "medium", started, finished: started + seconds, outcome, ...(result && { result }) });
+  // A note and its event are written at the same moment.
+  const said = (task, note, type, ts) => {
+    const event = board.events.find((e) => e.task === task.id && e.type === type);
+    Object.assign(event, { ts, text: note.text.slice(note.text.indexOf(":") + 2) });
+    note.ts = ts;
+  };
+  const result = (status, summary, file, checks) => [
+    "## RESULT", "Status: " + status, "Summary: " + summary, "Files changed:", "- " + file,
+    "Verify:", "- npm test -> " + checks, "Notes for architect:", "- none",
+  ].join("\n");
+
+  // Three rounds: sent back once, then a follow up.
+  const checkout = byId("T-0011");
+  checkout.runs = [
+    run("sonnet", "sonnet", now - 2600, 420, "review",
+      result("done", "Built the checkout form with validation for the card fields", "web/checkout/form.tsx", "41 passed")),
+    run("sonnet", "sonnet", now - 1900, 300, "review",
+      result("done", "Errors now show under each field", "web/checkout/form.tsx", "44 passed")),
+    run("sonnet", "sonnet", now - 900, 380, "review",
+      result("done", "An expired card now has its own message, with a test", "web/checkout/validate.ts", "48 passed")),
+  ];
+  checkout.attempts = 3;
+  checkout.result = checkout.runs[2].result;
+  checkout.notes = [
+    { from: "user", ts: now - 2000, text: "CHANGES REQUESTED: Show each error under its field, not at the top of the form." },
+    { from: "user", ts: now - 1000, text: "FOLLOW UP: Also say clearly when the card has expired." },
+  ];
+  board.events.push(
+    { ts: now - 2000, type: "reject", from: "user", to: "sonnet", text: "Show each error under its field, not at the top of the form.", task: "T-0011" },
+    { ts: now - 1000, type: "continue", from: "user", to: "sonnet", text: "Also say clearly when the card has expired.", task: "T-0011" },
+    { ts: now - 450, type: "msg", from: "sonnet", to: "architect", text: "The expiry check is in. Running the tests once more.", task: "T-0011" },
+  );
+
+  // Running: one reports its progress, one does not.
+  const payments = byId("T-0014");
+  const orders = byId("T-0015");
+  for (const task of [payments, orders]) {
+    task.runs = [{
+      agent: task.to, model: task.model, effort: task.effort, started: task.started, finished: null, outcome: null,
+    }];
+  }
+  payments.runs[0].progress = { step: 2, total: 5, text: "writing the retry tests", ts: now - 40 };
+  said(payments, payments.notes[0], "reject", payments.started - 60);
+
+  // Every other task that ran has its run, as the engine keeps it.
+  const blocked = byId("T-0013");
+  blocked.finished = blocked.notes[0].ts;
+  said(blocked, blocked.notes[0], "block", blocked.finished);
+  const outcomes = { review: "review", done: "review", failed: "failed", blocked: "blocked", cancelled: "cancelled" };
+  for (const task of board.tasks) {
+    if (task.runs?.length || !task.started) continue;
+    const finished = task.finished ?? task.updated;
+    task.runs = [{
+      agent: task.to, model: task.model, effort: task.effort, started: task.started, finished,
+      outcome: outcomes[task.status], ...(task.result && task.status !== "cancelled" && { result: task.result }),
+    }];
+  }
+
+  const older = [
+    ["T-0001", "codex", "Set up the project and the test runner", 6.2],
+    ["T-0002", "gemini", "Home page layout", 6.1],
+    ["T-0003", "sonnet", "Sign up and sign in forms", 5.3],
+    ["T-0004", "codex", "Product search API", 5.1],
+    ["T-0005", "gemini", "Product page photos", 4.2],
+    ["T-0006", "sonnet", "Cart drawer", 3.4],
+    ["T-0007", "codex", "Stock counts when an order is paid", 3.2],
+    ["T-0020", "gemini", "Footer with shipping and returns links", 2.3],
+    ["T-0021", "sonnet", "Keyboard support in the menu", 1.4],
+    ["T-0022", "codex", "Tax by country", 1.1],
+  ];
+  older.forEach(([id, agent, title, days], at) => {
+    const created = now - days * DAY;
+    const finished = created + HOUR;
+    const text = result("done", title + " is in place", "web/" + id.toLowerCase() + ".tsx", "48 passed");
+    board.tasks.push({
+      id, title, body: title + ".\n\nAdd tests.", to: agent, from: at % 3 ? "architect" : "user", status: "done",
+      priority: 2, effort: "medium", model: null, model_override: null, deps: [], files: [], cwd: "", accept: "npm test passes",
+      created, updated: finished, started: created + 600, finished, attempts: 1, result: text, notes: [],
+      runs: [run(agent, null, created + 600, 240 + at * 37, "review", text)],
+    });
+  });
+  board.counts.done += older.length;
+  board.events.sort((a, b) => a.ts - b.ts);
+})();
 window.LOG = [
  "Reading api/payments/charge.ts",
  "· Edit: api/payments/charge.ts",

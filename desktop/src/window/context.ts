@@ -5,7 +5,7 @@ import type { Agent, ArchitectState, Bridge, Result, Snapshot } from "../shared/
 import type { Theme } from "./components/hooks.ts";
 import type { RunState } from "./lib/team.ts";
 
-export type Screen = "team" | "board" | "agents";
+export type Screen = "team" | "board" | "agents" | "history";
 export type Tab = "brief" | "log" | "changes" | "result" | "history";
 export type DrawerMode = "view" | "edit" | "sendBack";
 export interface OpenTask {

@@ -15,11 +15,12 @@ import { stuckReason } from "../lib/result.ts";
 import { actionKey, isTyping } from "../lib/shortcuts.ts";
 import { waitingOn } from "../lib/tasks.ts";
 import { duration } from "../lib/time.ts";
+import { ConversationPanel } from "./conversation.tsx";
 import { Footer } from "./footer.tsx";
-import { BriefPanel, ChangesPanel, HistoryPanel, LogPanel, ResultPanel } from "./panels.tsx";
+import { BriefPanel, ChangesPanel, LogPanel, ResultPanel } from "./panels.tsx";
 
 const TABS: [Tab, string][] = [
-  ["brief", "Brief"], ["log", "Live log"], ["changes", "Changes"], ["result", "Result"], ["history", "History"],
+  ["brief", "Brief"], ["log", "Live log"], ["changes", "Changes"], ["result", "Result"], ["history", "Conversation"],
 ];
 
 export const defaultTab = (task: Task): Tab =>
@@ -103,7 +104,7 @@ export function Drawer({ task, open }: { task: Task; open: OpenTask }) {
         {tab === "log" && <LogPanel task={task} scroller={panel} />}
         {tab === "changes" && <ChangesPanel task={task} />}
         {tab === "result" && <ResultPanel task={task} />}
-        {tab === "history" && <HistoryPanel task={task} />}
+        {tab === "history" && <ConversationPanel task={task} scroller={panel} />}
       </div>
       <Footer task={task} mode={mode} />
     </Modal>

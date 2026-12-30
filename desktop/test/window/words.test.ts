@@ -2,10 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dependentsIn, plainError } from "../../src/window/lib/errors.ts";
 import { ago, plural, since, splitList } from "../../src/window/lib/format.ts";
-import { historyOf } from "../../src/window/lib/history.ts";
 import { keepSame, lineKind, logLines, newestLines, waitFor } from "../../src/window/lib/log.ts";
 import { setupSteps, shellQuote } from "../../src/window/lib/setup.ts";
-import { task } from "./helpers.ts";
 
 test("engine refusals become plain words", () => {
   const no = (message: string, code = 1) => plainError({ ok: false, code, message });
@@ -49,22 +47,6 @@ test("an unchanged read keeps the old object", () => {
 test("reads are at least two seconds apart", () => {
   assert.equal(waitFor(1000, 1500), 1500);
   assert.equal(waitFor(1000, 9000), 0);
-});
-
-test("history joins events with runs the events no longer hold", () => {
-  const one = task("T-0001", {
-    created: 10, from: "user",
-    runs: [{ agent: "codex", model: null, effort: "low", started: 20, finished: 30, outcome: "review" },
-      { agent: "codex", model: null, effort: "low", started: 50, finished: null, outcome: null }],
-  });
-  const events = [
-    { ts: 40, type: "reject", from: "user", to: "codex", text: "add a test", task: "T-0001" },
-    { ts: 50.5, type: "claim", from: "codex", to: null, text: "started", task: "T-0001" },
-    { ts: 60, type: "approve", from: "architect", to: "codex", text: "approved", task: "T-0002" },
-  ];
-  assert.deepEqual(historyOf(one, events).map((i) => i.text), [
-    "You added it", "codex started work", "You sent it back: add a test", "codex started work",
-  ]);
 });
 
 test("setup steps quote any folder name", () => {

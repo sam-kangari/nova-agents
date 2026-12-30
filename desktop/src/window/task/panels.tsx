@@ -12,9 +12,9 @@ import { parseDiff } from "../lib/diff.ts";
 import type { DiffFile } from "../lib/diff.ts";
 import { plainError } from "../lib/errors.ts";
 import { ago, plural, splitList } from "../lib/format.ts";
-import { historyOf } from "../lib/history.ts";
 import { keepSame, lineKind, newestLines, waitFor } from "../lib/log.ts";
 import { parseResult } from "../lib/result.ts";
+import type { ResultPart } from "../lib/result.ts";
 
 function Empty({ icon, children }: { icon: IconName; children: string }) {
   return <p className="empty-note"><Icon name={icon} size={18} />{children}</p>;
@@ -276,10 +276,15 @@ export function ResultPanel({ task }: { task: Task }) {
   if (!task.result) return <Empty icon="queued">No result yet. The agent writes one when it finishes.</Empty>;
   const parsed = parseResult(task.result);
   if (!parsed) return <p className="body wrap pre">{task.result}</p>;
+  return <ResultParts parts={parsed.parts} before={parsed.before} />;
+}
+
+/** The named parts of a result, and whatever was written before them. */
+export function ResultParts({ parts, before }: { parts: ResultPart[]; before: string }) {
   return (
     <>
       <dl className="result">
-        {parsed.parts.map((part, i) => (
+        {parts.map((part, i) => (
           <div key={i} style={{ display: "contents" }}>
             <dt>{RESULT_NAMES[part.name] ?? part.name}</dt>
             <dd className={`wrap${part.name === "Files changed" || part.name === "Verify" ? " mono" : ""}`}>
@@ -289,30 +294,12 @@ export function ResultPanel({ task }: { task: Task }) {
           </div>
         ))}
       </dl>
-      {parsed.before && (
+      {before && (
         <div className="preamble">
           <p className="hint">The agent also wrote</p>
-          <p className="body wrap pre">{parsed.before}</p>
+          <p className="body wrap pre">{before}</p>
         </div>
       )}
-    </>
-  );
-}
-
-export function HistoryPanel({ task }: { task: Task }) {
-  const { snapshot } = useShell();
-  const now = useNow();
-  return (
-    <>
-      <ol className="history">
-        {historyOf(task, snapshot.events).map((item, i) => (
-          <li key={i}>
-            <span className="muted when">{ago(item.ts, now)}</span>
-            <span className="wrap">{item.text}</span>
-          </li>
-        ))}
-      </ol>
-      {task.attempts > 1 && <p className="hint">{plural(task.attempts, "attempt")} so far.</p>}
     </>
   );
 }

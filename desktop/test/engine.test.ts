@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Engine } from "../src/core/engine.ts";
@@ -233,4 +233,45 @@ test("errors are reported, not thrown", async (t) => {
   const { root } = temporary(t);
   refused(await new Engine({ home: join(root, "missing") }).run(["list"]), CODE_NOT_RUN);
   assert.equal(existsSync(join(root, "missing")), false);
+});
+
+test("continueTask runs orch continue, and reject on an engine that does not know it", async (t) => {
+  const ws = workspace(t);
+  const seen = join(ws.root, "calls");
+  const orch = join(ws.home, "bin/orch");
+  script(orch, `echo "$*" >> '${seen}'`);
+  ok(await ws.engine.continueTask("T-0001", "done", "--to=x", { to: "gemini", effort: "high", model: "" }));
+  assert.equal(readFileSync(seen, "utf8"),
+    "continue T-0001 --if-status=done --note=--to=x --to=gemini --effort=high --model=\n");
+
+  script(orch, `echo "$*" >> '${seen}'
+[ "$1" != continue ] && exit 0
+echo "usage: orch [-h] ...
+orch: error: argument cmd: invalid choice: 'continue' (choose from 'add', 'reject')" >&2
+exit 2`);
+  writeFileSync(seen, "");
+  ok(await ws.engine.continueTask("T-0001", "failed", "again", { effort: "low" }));
+  assert.equal(readFileSync(seen, "utf8"), [
+    "continue T-0001 --if-status=failed --note=again --effort=low",
+    "reject T-0001 --if-status=failed --note=again --effort=low",
+    "",
+  ].join("\n"));
+
+  // Any other refusal is the answer.
+  script(orch, `echo "$*" >> '${seen}'; echo "orch: T-0001 is now queued, so nothing was changed." >&2; exit 1`);
+  writeFileSync(seen, "");
+  refused(await ws.engine.continueTask("T-0001", "review", "again"), 1);
+  assert.equal(readFileSync(seen, "utf8").split("\n").length, 2);
+
+  writeFileSync(seen, "");
+  for (const result of [
+    await ws.engine.continueTask("T-0001", "review", "  \n"),
+    await ws.engine.continueTask("T-0001", "queued", "again"),
+    await ws.engine.continueTask("T-0001", "running", "again"),
+    await ws.engine.continueTask("--force", "done", "again"),
+    await ws.engine.continueTask("T-0001", "done", "again", { to: "--from=architect" }),
+  ]) {
+    refused(result);
+  }
+  assert.equal(readFileSync(seen, "utf8"), "");
 });

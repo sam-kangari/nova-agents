@@ -27,6 +27,8 @@ const EFFORTS = ["low", "medium", "high"];
 const RUN_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"];
 const PROVIDERS = ["claude", "codex", "gemini"];
 const STATUSES = ["queued", "running", "review", "blocked", "done", "failed", "cancelled"];
+/** The states a task can be continued from. */
+const CONTINUABLE = ["review", "done", "failed", "blocked", "cancelled"];
 const LOCAL_AGENT_TYPES = ["ollama", "lmstudio"];
 const CONFIG_KEYS = ["dashboard.motion", "dashboard.agents", "worker.poll", "worker.timeout_min"];
 
@@ -187,6 +189,19 @@ export class Engine implements Actions {
       check(typeof note === "string" && note.trim() !== "", "say what should change");
       return { args: ["reject", taskId(id), ifStatus(expected), `--note=${note}`, ...retryOptions(retry)] };
     });
+  }
+
+  async continueTask(id: string, expected: Status, note: string, retry: Retry = {}): Promise<Result> {
+    let options: string[] = [];
+    const result = await this.action(() => {
+      check(typeof note === "string" && note.trim() !== "", "say what should happen next");
+      check(CONTINUABLE.includes(expected), `a ${expected} task cannot be continued`);
+      options = [taskId(id), ifStatus(expected), `--note=${note}`, ...retryOptions(retry)];
+      return { args: ["continue", ...options] };
+    });
+    // A project with an older engine has no `continue`. `reject` queues the task with the same note.
+    const unknown = !result.ok && result.code === 2 && /invalid choice: '?continue\b/.test(result.message);
+    return unknown ? this.run(["reject", ...options]) : result;
   }
 
   requeue(id: string, expected: Status, retry: Retry = {}): Promise<Result> {

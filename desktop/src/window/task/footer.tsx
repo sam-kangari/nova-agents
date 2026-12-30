@@ -11,6 +11,7 @@ import { useDraft, useShell } from "../context.ts";
 import type { DrawerMode } from "../context.ts";
 import { plainError } from "../lib/errors.ts";
 import { needsYou } from "../lib/tasks.ts";
+import { NEXT_NOTE } from "./conversation.tsx";
 import { editKey } from "./panels.tsx";
 
 export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
@@ -53,6 +54,11 @@ export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
   const cancel = button("act-cancel", "Cancel task", "cancelled", "danger", () => actions.askStop(task));
   const requeue = (cls: string, shortcut?: "r") =>
     button("act-requeue", "Queue again", "retry", cls, () => void actions.requeue(task), shortcut);
+  // Opens the message box at the end of the conversation.
+  const goOn = (cls: string) => button("act-continue", "Continue", "send", cls, () => {
+    shell.setOpen({ id: task.id, tab: "history", mode: "view" });
+    setTimeout(() => document.getElementById(NEXT_NOTE)?.focus());
+  });
   let left;
   let right;
   if (task.status === "review") {
@@ -71,10 +77,10 @@ export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
     right = edit;
   } else if (task.status === "blocked" || task.status === "failed") {
     left = cancel;
-    right = [edit, requeue("primary big", "r")];
+    right = [task.status === "failed" && goOn("big"), edit, requeue("primary big", "r")];
   } else {
     left = button("act-remove", "Remove", "trash", "danger", () => void actions.remove(task));
-    right = [edit, requeue("")];
+    right = [goOn(""), edit, requeue("")];
   }
   const next = ["queued", "done", "cancelled"].includes(task.status)
     ? needsYou(shell.snapshot.tasks).find((t) => t.id !== task.id)

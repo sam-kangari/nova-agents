@@ -7,6 +7,7 @@ export const CH = {
   actionApprove: "nova:actions:approve",
   actionSendBack: "nova:actions:sendBack",
   actionRequeue: "nova:actions:requeue",
+  actionContinue: "nova:actions:continue",
   actionCancel: "nova:actions:cancel",
   actionRemove: "nova:actions:remove",
   actionRestore: "nova:actions:restore",

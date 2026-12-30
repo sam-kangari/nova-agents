@@ -305,6 +305,11 @@ function registerIpc(session: Session): void {
   handleAction(CH.actionRequeue, (id, expected, retry) =>
     session.runAction((e) => e.requeue(expectTaskId(id), expectStatus(expected), expectRetry(retry))),
   );
+  handleAction(CH.actionContinue, (id, expected, note, retry) =>
+    session.runAction((e) =>
+      e.continueTask(expectTaskId(id), expectStatus(expected), expectString(note, "note", 65536), expectRetry(retry)),
+    ),
+  );
   handleAction(CH.actionCancel, (id, expected, reason) =>
     session.runAction((e) =>
       e.cancel(expectTaskId(id), expectStatus(expected), expectOptionalString(reason, "reason", 4096)),

@@ -167,8 +167,22 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
     }
     return Promise.resolve(result);
   };
+  /** A run that was still open ends the way the task leaves it. */
+  const finishRun = (task: Task, outcome: string) => {
+    // Like the engine: a task from before runs were kept gets one before its times are cleared.
+    if (!task.runs?.length && task.started) {
+      const running = task.status === "running";
+      task.runs = [{
+        agent: task.to, model: task.model, effort: task.effort, started: task.started,
+        finished: running ? null : task.finished, outcome: running ? null : task.status,
+      }];
+    }
+    const run = task.runs?.findLast((r) => r.finished == null);
+    if (task.status === "running" && run) Object.assign(run, { finished: Date.now() / 1000, outcome });
+  };
   const setStatus = (task: Task, status: Status, type: string, text: string) => {
     release(task.id);
+    finishRun(task, status === "queued" ? "requeued" : status);
     task.status = status;
     task.finished = status === "queued" ? null : Date.now() / 1000;
     if (status === "queued") task.started = null;
@@ -222,7 +236,20 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
         if (mismatch) return mismatch;
         setStatus(task, "queued", "reject", text);
         task.notes.push({ from: "user", ts: Date.now() / 1000, text: `CHANGES REQUESTED: ${text}` });
-        task.result = "";
+      });
+    },
+    continueTask(id, expected, text, retry) {
+      note("continueTask", id, expected, text, retry);
+      return onTask(id, (task) => {
+        const mismatch = expectStatus(task, expected);
+        if (mismatch) return mismatch;
+        if (task.status === "queued" || task.status === "running") return no(`${id} is ${task.status}, so it cannot be continued.`);
+        if (!text.trim()) return no("say what should happen next");
+        setStatus(task, "queued", "continue", text);
+        task.notes.push({ from: "user", ts: Date.now() / 1000, text: `FOLLOW UP: ${text}` });
+        if (retry?.to) task.to = retry.to;
+        if (retry?.effort) task.effort = retry.effort;
+        if (retry?.model !== undefined) task.model_override = retry.model || null;
       });
     },
     requeue(id, expected, retry) {
@@ -231,7 +258,6 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
         const mismatch = expectStatus(task, expected);
         if (mismatch) return mismatch;
         setStatus(task, "queued", "requeue", "requeued");
-        task.result = "";
       });
     },
     cancel(id, expected, reason) {
@@ -239,7 +265,7 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
       return onTask(id, (task) => {
         const mismatch = expectStatus(task, expected);
         if (mismatch) return mismatch;
-        setStatus(task, "cancelled", "cancel", reason || "cancelled");
+        setStatus(task, "cancelled", "cancel", reason ? `cancelled: ${reason}` : "cancelled");
       });
     },
     remove(id, options) {
@@ -367,6 +393,9 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
         model: modelOf(agent.id, task.effort),
       });
       agent.heartbeat = { status: "working", task: task.id, note: "starting" };
+      (task.runs ??= []).push({
+        agent: agent.id, model: task.model, effort: task.effort, started: task.started!, finished: null, outcome: null,
+      });
       event("claim", task, "started", agent.id);
       claimed = true;
     }

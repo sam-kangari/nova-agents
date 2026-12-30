@@ -14,6 +14,14 @@ export interface Note {
   text: string;
 }
 
+/** The last progress an agent reported in one run. */
+export interface RunProgress {
+  step: number;
+  total: number;
+  text: string;
+  ts: number;
+}
+
 export interface TaskRun {
   agent: string;
   model: string | null;
@@ -21,6 +29,9 @@ export interface TaskRun {
   started: number;
   finished: number | null;
   outcome: string | null;
+  /** What this run handed in. Missing on older boards and engines. */
+  result?: string;
+  progress?: RunProgress | null;
 }
 
 export interface Task {
@@ -201,6 +212,8 @@ export interface Actions {
   approve(id: string, expected: Status, note?: string): Promise<Result>;
   sendBack(id: string, expected: Status, note: string, retry?: Retry): Promise<Result>;
   requeue(id: string, expected: Status, retry?: Retry): Promise<Result>;
+  /** Queues a task again with what should happen next. Not for queued or running tasks. */
+  continueTask(id: string, expected: Status, note: string, retry?: Retry): Promise<Result>;
   cancel(id: string, expected: Status, reason?: string): Promise<Result>;
   remove(id: string, options?: { force?: boolean }): Promise<Result>;
   restore(id: string): Promise<Result>;

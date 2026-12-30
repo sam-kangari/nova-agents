@@ -33,6 +33,7 @@ const bridge: Bridge = {
     approve: (id, expected, note) => ipcRenderer.invoke(CH.actionApprove, id, expected, note),
     sendBack: (id, expected, note, retry) => ipcRenderer.invoke(CH.actionSendBack, id, expected, note, retry),
     requeue: (id, expected, retry) => ipcRenderer.invoke(CH.actionRequeue, id, expected, retry),
+    continueTask: (id, expected, note, retry) => ipcRenderer.invoke(CH.actionContinue, id, expected, note, retry),
     cancel: (id, expected, reason) => ipcRenderer.invoke(CH.actionCancel, id, expected, reason),
     remove: (id, options) => ipcRenderer.invoke(CH.actionRemove, id, options),
     restore: (id) => ipcRenderer.invoke(CH.actionRestore, id),
