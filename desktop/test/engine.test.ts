@@ -3,8 +3,12 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Engine } from "../src/core/engine.ts";
+import { Projects } from "../src/core/projects.ts";
 import { CODE_BAD_INPUT, CODE_NOT_RUN } from "../src/shared/types.ts";
 import type { Result, Snapshot } from "../src/shared/types.ts";
+import { chatList } from "../src/window/lib/chats.ts";
+import { conversationOf } from "../src/window/lib/conversation.ts";
+import { FOLLOW_UP, INITIAL_MESSAGE, installLegacyEngine } from "../testing/continuation.ts";
 import { alive, script, temporary, waitFor, workspace } from "../testing/workspace.ts";
 
 const ok = (result: Result) => {
@@ -291,4 +295,60 @@ test("chats are titled and forgotten, and a bad id never reaches the engine", as
   assert.equal((await list()).length, 1);
   assert.equal((await ws.engine.forgetChat("abc")).ok, true);
   assert.deepEqual(await list(), []);
+});
+
+test("continueTask works against the real engine and deduplicates in Conversation", async (t) => {
+  const ws = workspace(t);
+  const id = ok(await ws.engine.add({ title: "Current continue", to: "codex", body: INITIAL_MESSAGE }));
+  ok(await ws.engine.approve(id, "queued"));
+
+  ok(await ws.engine.continueTask(id, "done", FOLLOW_UP, { effort: "high", to: "gemini" }));
+  const task = await ws.task(id);
+  assert.equal(task.status, "queued");
+  assert.equal(task.effort, "high");
+  assert.equal(task.to, "gemini");
+  assert.equal(task.finished, null);
+  assert.equal(task.notes.at(-1)?.text, `FOLLOW UP: ${FOLLOW_UP}`);
+
+  const board = JSON.parse(await ws.run("snapshot", "--json")) as Snapshot;
+  const entries = conversationOf(task, board.events);
+  const followUps = entries.filter((e) => e.kind === "message").filter((e) => e.label === "Follow up");
+  assert.deepEqual(followUps.map((e) => e.text), [FOLLOW_UP]);
+
+  // A stale status guard still refuses without changing anything.
+  const stale = await ws.engine.continueTask(id, "done", "too late");
+  refused(stale, 1);
+  assert.match(stale.ok ? "" : stale.message, /is now queued, so nothing was changed/);
+});
+
+test("continueTask falls back to reject on a real older engine without continue", async (t) => {
+  const ws = workspace(t);
+  installLegacyEngine(ws.home);
+
+  // An older engine with team, snapshot and --if-status is still accepted by the app.
+  assert.equal(new Projects(join(ws.root, "userdata")).inspect(ws.project), "ready");
+
+  const id = ok(await ws.engine.add({ title: "Legacy continue", to: "codex", body: INITIAL_MESSAGE }));
+  ok(await ws.engine.approve(id, "queued"));
+
+  ok(await ws.engine.continueTask(id, "done", FOLLOW_UP, { effort: "high", to: "gemini" }));
+  const task = await ws.task(id);
+  assert.equal(task.status, "queued");
+  assert.equal(task.effort, "high");
+  assert.equal(task.to, "gemini");
+  assert.equal(task.finished, null);
+  assert.equal(task.notes.at(-1)?.text, `CHANGES REQUESTED: ${FOLLOW_UP}`);
+
+  const board = JSON.parse(await ws.run("snapshot", "--json")) as Snapshot;
+  assert.equal("chats" in board.architect, false);
+  assert.equal(chatList(board.architect), null);
+
+  const entries = conversationOf(task, board.events);
+  const messages = entries.filter((e) => e.kind === "message");
+  assert.deepEqual(messages.map((e) => [e.label, e.text]), [["Sent back", FOLLOW_UP]]);
+
+  // A stale status on the older engine fails cleanly instead of corrupting the task.
+  const stale = await ws.engine.continueTask(id, "done", "too late");
+  refused(stale, 1);
+  assert.match(stale.ok ? "" : stale.message, /is now queued, so nothing was changed/);
 });

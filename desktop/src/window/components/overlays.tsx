@@ -34,6 +34,8 @@ interface MenuSpec {
 
 export interface ToastOptions {
   bad?: boolean;
+  /** What it is about. A tick otherwise, and a warning sign when bad. */
+  icon?: IconName;
   action?: { label: string; run: () => void };
 }
 
@@ -138,6 +140,7 @@ function ToastOutlet({ host }: { host: string }) {
     <div className="toasts" role="status" aria-live="polite">
       {toast && (
         <div className={`toast${toast.bad ? " bad" : ""}`} key={toast.id} role={toast.bad ? "alert" : undefined}>
+          <Icon name={toast.icon ?? (toast.bad ? "warning" : "check")} motion="once" />
           <span className="wrap">{toast.text}</span>
           {toast.action && (
             <button type="button" className="link" onClick={() => { stack.dismiss(); toast.action!.run(); }}>

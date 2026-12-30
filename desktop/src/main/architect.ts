@@ -296,7 +296,7 @@ export class ArchitectSession {
         opening += chunk;
         if (opening.includes(`conversation "${chat.id}" not found`)) {
           this.dispose();
-          this.setState({ status: "ended", code: UNKNOWN_CHAT_CODE, reopenFailed: true });
+          this.setState({ status: "ended", code: 1, reopenFailed: true });
           return;
         }
         if (opening.length > OPENING_CHARS) opening = null;

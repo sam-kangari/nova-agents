@@ -56,7 +56,7 @@ export const SHORTCUTS: readonly ShortcutGroup[] = [
     title: "Forms",
     rows: [
       { keys: ["Return"], does: "From a one-line field: send the goal, add or save" },
-      { keys: ["⌘ Return", "⌃ Return"], does: "Send the note that sends a task back" },
+      { keys: ["⌘ Return", "⌃ Return"], does: "Send a note that sends a task back or continues it" },
       { keys: ["Esc"], does: "Close a form, or go from a typed model name back to the list" },
       { keys: ["⌘ Z", "⇧ ⌘ Z"], does: "Undo and redo" },
       { keys: ["⌘ X", "⌘ C", "⌘ V", "⌘ A"], does: "Cut, copy, paste, select all" },

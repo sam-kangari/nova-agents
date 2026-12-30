@@ -9,6 +9,7 @@ import "./styles/base.css";
 import "./styles/app.css";
 import "./styles/nudges.css";
 import "./styles/conversation.css";
+import "./styles/icons.css";
 
 export function render(bridge: Bridge, start?: Start): void {
   document.documentElement.dataset.platform = bridge.platform;

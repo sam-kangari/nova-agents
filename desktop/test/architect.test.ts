@@ -170,7 +170,7 @@ test("a CLI that only warns about a missing chat does not go on with a new one",
   print('warning: conversation "ab');
   assert.equal(session.state.status, "running");
   print('c" not found\r\nWelcome');
-  assert.deepEqual(session.state, { status: "ended", code: 4, reopenFailed: true });
+  assert.deepEqual(session.state, { status: "ended", code: 1, reopenFailed: true });
 
   // The same words later on, or in a new chat, are only text.
   session.start(size, undefined, chat);

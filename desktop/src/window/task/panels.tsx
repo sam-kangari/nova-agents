@@ -28,11 +28,12 @@ export function BriefPanel({ task, editing }: { task: Task; editing: boolean }) 
     <>
       {notes.map((n) => (
         <div className="note" key={n.ts}>
+          <Icon name="sentback" size={13} />
           <strong>Sent back by {n.from === "user" ? "you" : n.from}, {ago(n.ts, now)}</strong>
           <p className="wrap pre">{n.text.slice("CHANGES REQUESTED:".length).trim()}</p>
         </div>
       ))}
-      {task.body ? <p className="body wrap pre">{task.body}</p> : <Empty icon="edit">No description.</Empty>}
+      {task.body ? <p className="body wrap pre">{task.body}</p> : <Empty icon="brief">No description.</Empty>}
       <dl className="facts">
         <dt>Done when</dt><dd className="wrap">{task.accept || "Not set"}</dd>
         <dt>Files</dt><dd className="wrap mono">{task.files.length ? task.files.join(", ") : "Not set"}</dd>
@@ -193,10 +194,10 @@ export function LogPanel({ task, scroller }: { task: Task; scroller: RefObject<H
     [lines, earlier],
   );
 
-  if (!log) return <Empty icon="terminal">Reading the log...</Empty>;
-  if ("problem" in log) return <Empty icon="failed">{`The log could not be read: ${log.problem}`}</Empty>;
+  if (!log) return <Empty icon="log">Reading the log...</Empty>;
+  if ("problem" in log) return <Empty icon="warning">{`The log could not be read: ${log.problem}`}</Empty>;
   if (!lines.length) {
-    return <Empty icon="terminal">{task.status === "running"
+    return <Empty icon="log">{task.status === "running"
       ? "No output yet. It shows here as the agent works."
       : "No log for this task. It shows here while the task runs."}</Empty>;
   }
@@ -219,17 +220,17 @@ export function ChangesPanel({ task }: { task: Task }) {
   const boxes = useMemo(() => parsed.files.map((file, i) => <DiffBox key={`${i} ${file.path}`} file={file} />), [parsed]);
   const guess = (
     <p className="guess">
-      <Icon name="failed" />
+      <Icon name="warning" />
       <span><strong>This is a best guess. </strong>It shows the uncommitted changes in the files this task lists. All agents
         share one folder, so some lines may come from another task.</span>
     </p>
   );
-  if (!view) return <>{guess}<Empty icon="edit">Looking for changes...</Empty></>;
-  if ("problem" in view) return <>{guess}<Empty icon="failed">{`The changes could not be read: ${view.problem}`}</Empty></>;
+  if (!view) return <>{guess}<Empty icon="changes">Looking for changes...</Empty></>;
+  if ("problem" in view) return <>{guess}<Empty icon="warning">{`The changes could not be read: ${view.problem}`}</Empty></>;
   const { truncated, problem } = view.data;
-  if (problem) return <>{guess}<Empty icon="edit">{problem}</Empty></>;
+  if (problem) return <>{guess}<Empty icon="changes">{problem}</Empty></>;
   if (!parsed.files.length) {
-    return <>{guess}<Empty icon="edit">{task.files.length
+    return <>{guess}<Empty icon="changes">{task.files.length
       ? `No changes to show in ${task.files.join(", ")}.`
       : "No changes to show."}</Empty></>;
   }
@@ -273,7 +274,7 @@ const RESULT_NAMES: Record<string, string> = {
 };
 
 export function ResultPanel({ task }: { task: Task }) {
-  if (!task.result) return <Empty icon="queued">No result yet. The agent writes one when it finishes.</Empty>;
+  if (!task.result) return <Empty icon="result">No result yet. The agent writes one when it finishes.</Empty>;
   const parsed = parseResult(task.result);
   if (!parsed) return <p className="body wrap pre">{task.result}</p>;
   return <ResultParts parts={parsed.parts} before={parsed.before} />;

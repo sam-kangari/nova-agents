@@ -7,6 +7,7 @@ import { TimeSpent } from "../components/agent-time.tsx";
 import { focusKey, focusLost } from "../components/focus.ts";
 import { useNow } from "../components/hooks.ts";
 import { Brand, Icon, Mark, Pill, Who } from "../components/icons.tsx";
+import { useMotion } from "../components/motion.ts";
 import { useOverlays } from "../components/overlays.tsx";
 import type { MenuItem } from "../components/overlays.tsx";
 import { BoardProgressBar, TaskProgressBar } from "../components/progress.tsx";
@@ -47,6 +48,7 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
   const actions = useActions();
   const { menu } = useOverlays();
   const taskLock = useTaskLock();
+  const motion = useMotion();
   const dragged = useRef<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const empty = !snapshot.tasks.length;
@@ -76,20 +78,20 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
 
   function taskMenu(task: Task, x: number, y: number, returnKey: string) {
     const off = !canWrite;
-    const items: MenuItem[] = [{ label: "Open", icon: "review", run: () => shell.openTask(task.id) }];
+    const items: MenuItem[] = [{ label: "Open", icon: "open", run: () => shell.openTask(task.id) }];
     const first = ids.indexOf(task.id) === 0;
     const last = ids.indexOf(task.id) === ids.length - 1;
     if (task.status === "review") {
       items.push(
-        { label: "Approve", icon: "check", off, run: () => void actions.approve(task) },
-        { label: "Send back", icon: "back", off, run: () => shell.openTask(task.id, { tab: "result", mode: "sendBack" }) });
+        { label: "Approve", icon: "approved", off, run: () => void actions.approve(task) },
+        { label: "Send back", icon: "sentback", off, run: () => shell.openTask(task.id, { tab: "result", mode: "sendBack" }) });
     }
     if (task.status === "queued") {
       items.push(
         { sep: true },
-        { label: "Move up", off: off || first, run: () => void actions.move(task.id, placeForStep(ids, task.id, -1)) },
-        { label: "Move down", off: off || last, run: () => void actions.move(task.id, placeForStep(ids, task.id, 1)) },
-        { label: "Move to top", off: off || first, run: () => void actions.move(task.id, placeForTop(ids, task.id)) },
+        { label: "Move up", icon: "up", off: off || first, run: () => void actions.move(task.id, placeForStep(ids, task.id, -1)) },
+        { label: "Move down", icon: "down", off: off || last, run: () => void actions.move(task.id, placeForStep(ids, task.id, 1)) },
+        { label: "Move to top", icon: "top", off: off || first, run: () => void actions.move(task.id, placeForTop(ids, task.id)) },
         { head: "Give to" });
       for (const id of assignable) {
         items.push({ label: agentName(id), mark: id, checked: task.to === id, off, run: () => actions.assign(task, id) });
@@ -99,7 +101,7 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
     if (["queued", "blocked", "failed", "cancelled"].includes(task.status)) {
       items.push({ sep: true }, { head: "Effort" });
       for (const level of ["low", "medium", "high"] as Effort[]) {
-        items.push({ label: capital(level), checked: task.effort === level, off, run: () => void actions.setEffort(task, level) });
+        items.push({ label: capital(level), icon: `effort-${level}`, checked: task.effort === level, off, run: () => void actions.setEffort(task, level) });
       }
     }
     items.push({ sep: true });
@@ -232,7 +234,8 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
       <section key={stage.id} className={`column${stage.you ? " you" : ""}${stage.you && all.length ? " active" : ""}`}
         data-col={stage.id} aria-labelledby={`col-${stage.id}`} {...drop}>
         <h2 id={`col-${stage.id}`} tabIndex={-1}>
-          <Icon name={stage.id === "help" ? "blocked" : stage.id} size={14} />
+          <Icon name={stage.id} size={14} motion={stage.id === "running" ? (all.length && !shell.stale ? "loop" : undefined)
+            : all.some((t) => motion.arrived(t.id)) ? "once" : undefined} />
           <span className="clip">{stage.label}</span>
           <span className={`count${stage.you && all.length ? " you" : ""}`}>{all.length}</span>
         </h2>
@@ -273,6 +276,7 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
       <button type="button" key={id} className={`chip${drag?.over === id ? " drop-over" : ""}`} data-key={`chip-${id}`}
         aria-pressed={pressed} onClick={() => setView({ ...view, filter: pressed || id === "all" ? "all" : id })} {...drop}>
         {id !== "all" && <Mark id={id} agents={snapshot.agents} size={16} />}
+        {id === "all" && <Icon name="filter" size={13} />}
         {id === "all" ? "All" : id}
       </button>
     );
@@ -300,8 +304,8 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
       </div>
       <BoardProgressBar tasks={snapshot.tasks} />
       <p id="board-help" className="board-help muted">
-        <span className="help-idle">Drag a queued task to change its order, or drop it on an agent above. Right-click for more. With keys: Alt and arrows move it, Shift F10 opens the menu.</span>
-        <span className="help-drag">Drop in Queued to set the order. Drop on an agent name to hand it over.</span>
+        <span className="help-idle"><Icon name="info" size={13} />Drag a queued task to change its order, or drop it on an agent above. Right-click for more. With keys: Alt and arrows move it, Shift F10 opens the menu.</span>
+        <span className="help-drag"><Icon name="info" size={13} />Drop in Queued to set the order. Drop on an agent name to hand it over.</span>
       </p>
       {empty ? (
         <div className="blank">
@@ -309,8 +313,12 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
           <h2>No tasks yet</h2>
           <p className="muted">Give the architect a goal and it fills this board. You can also add one task yourself.</p>
           <div className="row">
-            <button type="button" className="btn primary big" data-key="go-goal" onClick={onGiveGoal}>Give a goal</button>
-            <button type="button" className="btn big" data-key="blank-new" onClick={shell.newTask}>New task</button>
+            <button type="button" className="btn primary big" data-key="go-goal" onClick={onGiveGoal}>
+              <Icon name="send" />Give a goal
+            </button>
+            <button type="button" className="btn big" data-key="blank-new" onClick={shell.newTask}>
+              <Icon name="plus" />New task
+            </button>
           </div>
         </div>
       ) : (
@@ -341,10 +349,12 @@ interface CardProps {
 function Card(props: CardProps) {
   const { task } = props;
   const { snapshot, canWrite } = useShell();
+  const motion = useMotion();
   const draggable = task.status === "queued" && canWrite;
   const stuck = task.status === "blocked" || task.status === "failed";
   return (
-    <li className={`card ${task.status}${draggable ? " movable" : ""}${props.dropBefore ? " drop-before" : ""}`}
+    <li className={`card ${task.status}${draggable ? " movable" : ""}${props.dropBefore ? " drop-before" : ""}${
+      motion.arrived(task.id) === "review" ? " arrive" : ""}`}
       data-id={task.id} draggable={draggable} onDragStart={props.onDragStart} onDragEnd={props.onDragEnd}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -356,10 +366,10 @@ function Card(props: CardProps) {
         <span className="card-top">
           <span className="card-id">{task.status === "queued" ? `${props.position}. ${task.id}` : task.id}</span>
           {(stuck || task.status === "cancelled") && <Pill status={task.status} />}
-          {task.priority === 1 && <span className="priority" title="High priority">▲ High</span>}
+          {task.priority === 1 && <span className="priority" title="High priority"><Icon name="priority" size={13} />High</span>}
         </span>
         <span className="card-title">{task.title}</span>
-        <span className="card-who"><Who id={task.to} agents={snapshot.agents} /><span className="muted effort">{task.effort}</span></span>
+        <span className="card-who"><Who id={task.to} agents={snapshot.agents} /><span className="muted effort"><Icon name={`effort-${task.effort}`} size={13} />{task.effort}</span></span>
         <CardNote task={task} />
       </button>
       <button type="button" className="card-more" data-key={`more-${task.id}`} aria-label={`More actions for ${task.id}`}
@@ -375,15 +385,17 @@ function Card(props: CardProps) {
 
 function FinishedNote({ task }: { task: Task }) {
   const now = useNow();
+  const motion = useMotion();
   return (
     <span className="card-note">
-      <Icon name={task.status} size={12} />{STATUS_WORDS[task.status]} {ago(task.finished ?? task.updated, now)}
+      <Icon name={task.status} size={13} motion={motion.arrived(task.id) ? "once" : undefined} />{STATUS_WORDS[task.status]} {ago(task.finished ?? task.updated, now)}
     </span>
   );
 }
 
 function CardNote({ task }: { task: Task }) {
   const { snapshot, offInApp } = useShell();
+  const motion = useMotion();
   if (task.status === "running") {
     return (
       <span className="card-note run card-progress">
@@ -393,18 +405,25 @@ function CardNote({ task }: { task: Task }) {
   }
   if (task.status === "queued") {
     const agent = snapshot.agents.find((a) => a.id === task.to);
-    const bad = (text: string) => <span className="card-note bad"><Icon name="blocked" size={12} />{text}</span>;
-    if (task.to !== "any" && !agent) return bad(`There is no agent ${task.to}`);
+    const bad = (text: string, icon: "warning" | "off" = "off") =>
+      <span className="card-note bad"><Icon name={icon} size={13} />{text}</span>;
+    if (task.to !== "any" && !agent) return bad(`There is no agent ${task.to}`, "warning");
     if (agent && offInApp(agent)) return bad("Off in this app");
     if (agent && !agent.enabled) return bad(`${task.to} is turned off`);
     const waits = waitingOn(task, snapshot.tasks);
     return waits.length
-      ? <span className="card-note"><Icon name="lock" size={12} />Waits for {waits.map((w) => w.id).join(", ")}</span>
-      : <span className="card-note"><Icon name="queued" size={12} />Ready to start</span>;
+      ? <span className="card-note"><Icon name="lock" size={13} />Waits for {waits.map((w) => w.id).join(", ")}</span>
+      : <span className="card-note"><Icon name="queued" size={13} />Ready to start</span>;
   }
   if (task.status === "blocked" || task.status === "failed") {
     return <span className="card-note bad"><span className="clamp2">{stuckReason(task)}</span></span>;
   }
-  if (task.status === "review") return <span className="card-note turn"><Icon name="review" size={12} />Waiting for you</span>;
+  if (task.status === "review") {
+    return (
+      <span className="card-note turn">
+        <Icon name="review" size={13} motion={motion.arrived(task.id) ? "once" : undefined} />Waiting for you
+      </span>
+    );
+  }
   return <FinishedNote task={task} />;
 }

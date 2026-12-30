@@ -6,6 +6,8 @@ import { useActions } from "../actions.tsx";
 import { TimeSpent } from "../components/agent-time.tsx";
 import { useNow } from "../components/hooks.ts";
 import { Icon, Pill, Who } from "../components/icons.tsx";
+import type { IconName } from "../components/icons.tsx";
+import { useMotion } from "../components/motion.ts";
 import { Modal } from "../components/overlays.tsx";
 import { TaskProgressBar } from "../components/progress.tsx";
 import { useShell } from "../context.ts";
@@ -14,14 +16,16 @@ import { OFF_IN_APP_TASK } from "../lib/agents.ts";
 import { ago, capital, plural } from "../lib/format.ts";
 import { stuckReason } from "../lib/result.ts";
 import { actionKey, isTyping } from "../lib/shortcuts.ts";
+import { taskProgress } from "../lib/progress.ts";
 import { waitingOn } from "../lib/tasks.ts";
 import { duration } from "../lib/time.ts";
 import { ConversationPanel } from "./conversation.tsx";
 import { Footer } from "./footer.tsx";
 import { BriefPanel, ChangesPanel, LogPanel, ResultPanel } from "./panels.tsx";
 
-const TABS: [Tab, string][] = [
-  ["brief", "Brief"], ["log", "Live log"], ["changes", "Changes"], ["result", "Result"], ["history", "Conversation"],
+const TABS: [Tab, string, IconName][] = [
+  ["brief", "Brief", "brief"], ["log", "Live log", "log"], ["changes", "Changes", "changes"], ["result", "Result", "result"],
+  ["history", "Conversation", "chat"],
 ];
 
 export const defaultTab = (task: Task): Tab =>
@@ -29,6 +33,7 @@ export const defaultTab = (task: Task): Tab =>
 
 export function Drawer({ task, open }: { task: Task; open: OpenTask }) {
   const shell = useShell();
+  const motion = useMotion();
   const panel = useRef<HTMLDivElement>(null);
   const { tab } = open;
   const mode = open.mode === "sendBack" && task.status !== "review" ? "view" : open.mode;
@@ -83,7 +88,7 @@ export function Drawer({ task, open }: { task: Task; open: OpenTask }) {
       <div className="drawer-head">
         <div className="row">
           <span className="mono muted">{task.id}</span>
-          <Pill status={task.status} />
+          <Pill status={task.status} motion={motion.arrived(task.id) ? "once" : undefined} />
           <Who id={task.to} agents={shell.snapshot.agents} />
           <span className="grow" />
           <button type="button" className="btn quiet icon" data-key="close" aria-label="Close task" title="Close (Esc)"
@@ -94,9 +99,11 @@ export function Drawer({ task, open }: { task: Task; open: OpenTask }) {
         <EffortRow task={task} />
       </div>
       <div className="tabs" role="tablist" aria-label="Task details" onKeyDown={tabKeys}>
-        {TABS.map(([id, label]) => (
+        {TABS.map(([id, label, icon]) => (
           <button type="button" key={id} role="tab" id={`tab-${id}`} data-key={`tab-${id}`} aria-selected={tab === id}
-            aria-controls="tab-panel" tabIndex={tab === id ? 0 : -1} onClick={() => show(id)}>{label}</button>
+            aria-controls="tab-panel" tabIndex={tab === id ? 0 : -1} onClick={() => show(id)}>
+            <Icon name={icon} size={13} />{label}
+          </button>
         ))}
       </div>
       <div ref={panel} key={tab} className="tab-panel" id="tab-panel" role="tabpanel" aria-labelledby={`tab-${tab}`} tabIndex={0}
@@ -114,11 +121,14 @@ export function Drawer({ task, open }: { task: Task; open: OpenTask }) {
 
 function StatusBox({ task }: { task: Task }) {
   const shell = useShell();
+  const motion = useMotion();
   const now = useNow();
   const { snapshot } = shell;
   const who = task.to === "any" ? "An agent" : task.to;
   const agent = snapshot.agents.find((a) => a.id === task.to);
   let kind = "";
+  /** The icon of the state, unless something else is the point. */
+  let icon: IconName = task.status;
   let head: string;
   let text: ReactNode;
   const waits = task.status === "queued" ? waitingOn(task, snapshot.tasks) : [];
@@ -137,13 +147,13 @@ function StatusBox({ task }: { task: Task }) {
   } else if (task.status === "cancelled") {
     [head, text] = ["Cancelled", "This task does not run. You can queue it again."];
   } else if (agent && shell.offInApp(agent)) {
-    [kind, head, text] = ["bad", "Queued", OFF_IN_APP_TASK];
+    [icon, kind, head, text] = ["off", "bad", "Queued", OFF_IN_APP_TASK];
   } else if (task.to !== "any" && !agent) {
-    [kind, head, text] = ["bad", "Queued", `There is no agent called ${task.to}. Give the task to another agent.`];
+    [icon, kind, head, text] = ["warning", "bad", "Queued", `There is no agent called ${task.to}. Give the task to another agent.`];
   } else if (agent && !agent.enabled) {
-    [kind, head, text] = ["bad", "Queued", `${task.to} is turned off. Turn it on, or give the task to another agent.`];
+    [icon, kind, head, text] = ["off", "bad", "Queued", `${task.to} is turned off. Turn it on, or give the task to another agent.`];
   } else if (waits.length) {
-    head = "Waiting";
+    [icon, head] = ["lock", "Waiting"];
     text = (
       <>
         It starts after{" "}
@@ -163,9 +173,11 @@ function StatusBox({ task }: { task: Task }) {
   } else {
     [head, text] = ["Queued", `It starts when ${task.to === "any" ? "an agent" : task.to} is free.`];
   }
+  // The icon moves only where the bar below does not: one moving thing is enough.
+  const looping = !shell.stale && taskProgress(task)?.determinate;
   return (
     <div className={`status-box ${kind}`}>
-      <Icon name={task.status} size={18} />
+      <Icon name={icon} size={18} motion={looping ? "loop" : motion.arrived(task.id) ? "once" : undefined} />
       <div className="status-body">
         <p><strong>{head}. </strong>{text}</p>
         {task.status === "running" && <TaskProgressBar task={task} />}
@@ -189,11 +201,13 @@ function EffortRow({ task }: { task: Task }) {
         <div className="seg" role="group" aria-labelledby="effort-label">
           {(["low", "medium", "high"] as Effort[]).map((level) => (
             <button type="button" key={level} data-key={`effort-${level}`} aria-pressed={task.effort === level}
-              disabled={!canWrite} onClick={() => void actions.setEffort(task, level)}>{capital(level)}</button>
+              disabled={!canWrite} onClick={() => void actions.setEffort(task, level)}>
+              <Icon name={`effort-${level}`} size={13} />{capital(level)}
+            </button>
           ))}
         </div>
       ) : (
-        <span>{capital(task.effort)}</span>
+        <span className="effort"><Icon name={`effort-${task.effort}`} size={13} />{capital(task.effort)}</span>
       )}
       <span className="muted clip">{says}</span>
       <TimeSpent tasks={[task]}>

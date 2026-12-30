@@ -125,6 +125,7 @@ export function NewTaskSheet({ onClose }: { onClose: () => void }) {
                   <input type="radio" name="effort" data-key={`effort-new-${level}`} checked={draft.effort === level}
                     onChange={() => set("effort", level)} />
                   <span className="choice-box">
+                    <Icon name={`effort-${level}`} />
                     <span><strong>{capital(level)}</strong><span className="hint block">{says}</span></span>
                   </span>
                 </label>

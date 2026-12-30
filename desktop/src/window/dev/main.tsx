@@ -1,5 +1,5 @@
 // The preview page: the same window with a made-up board.
-//   ?screen=team|board|history|agents|task|new|welcome
+//   ?screen=team|board|history|agents|task|new|welcome|icons
 //   &state=normal|empty|lost|busy|quit|welcome
 //   &theme=light|dark
 // Also &task=T-0012&tab=changes and &arch=off|running|ended|failed.
@@ -10,6 +10,7 @@ import type { Start } from "../app.tsx";
 import type { Tab } from "../context.ts";
 import { render } from "../render.tsx";
 import { createFake } from "./fake.ts";
+import { renderIcons } from "./icons.tsx";
 import type { FakeState } from "./fake.ts";
 
 const query = new URLSearchParams(location.search);
@@ -36,4 +37,5 @@ if (query.has("nudges")) {
 }
 // For trying things from the console and for automated checks.
 Object.assign(window, { nova: fake.bridge, fake });
-render(fake.bridge, start);
+if (query.get("screen") === "icons") renderIcons();
+else render(fake.bridge, start);

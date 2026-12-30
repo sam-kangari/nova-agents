@@ -46,7 +46,7 @@ export function AgentsScreen() {
         {adding && !full && <AddAgent local={local} onDone={() => setAdding(false)} />}
         <div className="agent-row arch-row">
           <div className="agent-row-head">
-            <span className="arch-mark"><Icon name="terminal" size={18} /></span>
+            <span className="arch-mark"><Icon name="architect" size={18} /></span>
             <div className="grow">
               <h2>Architect</h2>
               <p className="hint">Plans the work and checks it. A change counts the next time it starts.</p>
@@ -64,7 +64,7 @@ export function AgentsScreen() {
         <ul className="agent-rows">
           {snapshot.agents.map((agent) => <AgentRow key={agent.id} agent={agent} local={local} />)}
         </ul>
-        <p className="hint">A model change counts from the next task.</p>
+        <p className="hint with-icon"><Icon name="info" size={13} />A model change counts from the next task.</p>
       </div>
     </div>
   );
@@ -138,6 +138,7 @@ function AgentRow({ agent, local }: { agent: Agent; local: string[] }) {
           return (
             <div className="field" key={level}>
               <div className="row">
+                <Icon name={`effort-${level}`} size={13} />
                 <label htmlFor={id}>{capital(level)} effort<span className="sr"> model for {agent.id}</span></label>
                 <span className="grow" />
                 {agent.builtin && cell.source === "settings" && (
@@ -240,7 +241,9 @@ function AddAgent({ local, onDone }: { local: string[]; onDone: () => void }) {
       {error && <p className="error wrap" role="alert">{error}</p>}
       <div className="row end">
         <button type="button" className="btn" data-key="agent-cancel" onClick={cancel}>Cancel</button>
-        <button type="submit" className="btn primary" data-key="agent-add" disabled={!canWrite}>Add agent</button>
+        <button type="submit" className="btn primary" data-key="agent-add" disabled={!canWrite}>
+          <Icon name="plus" size={14} />Add agent
+        </button>
       </div>
     </form>
   );

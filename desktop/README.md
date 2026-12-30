@@ -87,7 +87,7 @@ The desktop app also builds for Linux (`x64` / `amd64` and `arm64`) and packages
 npm run check
 ```
 
-Runs `testing/app-check.mjs`: builds and packages the test app, opens a temporary project with an engine copy and fake CLIs in a throwaway `HOME`, runs a task from `queued` to `done`, tests terminal I/O, goal paste, resize, quit choices (`cancel`, `keep`, `stop`), `SIGTERM` cleanup, and checks that the release build starts and refuses `--remote-debugging-port`.
+Runs `testing/app-check.mjs`: builds and packages the test app, opens a temporary project with an engine copy and fake CLIs in a throwaway `HOME`, runs a task from `queued` to `done`, checks live task and board progress bars, finds and continues a finished task from the History screen while checking the second run's prompt and Conversation order, tests terminal I/O, goal paste, resize, nudges, saved architect chats across app restarts (including missing chats), a legacy engine fallback without `orch continue`, quit choices (`cancel`, `keep`, `stop`), `SIGTERM` cleanup, and checks that the release build starts and refuses `--remote-debugging-port`.
 
 ## Release workflow
 

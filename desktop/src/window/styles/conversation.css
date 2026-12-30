@@ -27,7 +27,10 @@
 .turn-facts { display: flex; flex-wrap: wrap; column-gap: var(--s3); color: var(--text-2); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
 
 .tag {
-  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 7px 0 5px;
   border: 1px solid var(--line-strong);
   border-radius: 20px;
   color: var(--text-2);

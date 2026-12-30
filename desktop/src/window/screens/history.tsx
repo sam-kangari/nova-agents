@@ -4,6 +4,8 @@ import { memo, useMemo } from "react";
 import type { Agent } from "../../shared/types.ts";
 import { focusKey } from "../components/focus.ts";
 import { Icon, Mark, Pill, Who } from "../components/icons.tsx";
+import type { IconName } from "../components/icons.tsx";
+import { useMotion } from "../components/motion.ts";
 import { useShell } from "../context.ts";
 import { chatList } from "../lib/chats.ts";
 import { plural } from "../lib/format.ts";
@@ -25,21 +27,22 @@ interface Props {
   setView: (view: HistoryView) => void;
 }
 
-const SHOWS: readonly [HistoryView["show"], string][] = [
-  ["tasks", "Tasks"],
-  ["chats", "Architect chats"],
+const SHOWS: readonly [HistoryView["show"], string, IconName][] = [
+  ["tasks", "Tasks", "tasks"],
+  ["chats", "Architect chats", "chat"],
 ];
 
-const OUTCOMES: readonly [OutcomeFilter, string][] = [
-  ["all", "All"],
-  ["done", "Done"],
-  ["failed", "Failed"],
-  ["cancelled", "Cancelled"],
+const OUTCOMES: readonly [OutcomeFilter, string, IconName][] = [
+  ["all", "All", "filter"],
+  ["done", "Done", "done"],
+  ["failed", "Failed", "failed"],
+  ["cancelled", "Cancelled", "cancelled"],
 ];
 
 export function HistoryScreen({ view, setView }: Props) {
   const shell = useShell();
   const { snapshot } = shell;
+  const motion = useMotion();
   const todayKey = localDayKey(snapshot.now);
   const chats = useMemo(() => chatList(snapshot.architect), [snapshot.architect]);
   const showChats = chats !== null && view.show === "chats";
@@ -96,7 +99,7 @@ export function HistoryScreen({ view, setView }: Props) {
         </div>
         {chats && (
           <div className="seg history-show" role="group" aria-label="What to show">
-            {SHOWS.map(([id, label]) => (
+            {SHOWS.map(([id, label, icon]) => (
               <button
                 type="button"
                 key={id}
@@ -104,7 +107,7 @@ export function HistoryScreen({ view, setView }: Props) {
                 aria-pressed={view.show === id}
                 onClick={() => setView({ ...view, show: id })}
               >
-                {label}
+                <Icon name={icon} size={13} />{label}
               </button>
             ))}
           </div>
@@ -135,6 +138,7 @@ export function HistoryScreen({ view, setView }: Props) {
                     onClick={() => setView({ ...view, agent: pressed || id === "all" ? "all" : id })}
                   >
                     {id !== "all" && <Mark id={id} agents={snapshot.agents} size={16} />}
+                    {id === "all" && <Icon name="filter" size={13} />}
                     {id === "all" ? "All" : id}
                   </button>
                 );
@@ -142,7 +146,7 @@ export function HistoryScreen({ view, setView }: Props) {
             </div>
             <span className="grow" />
             <div className="seg history-outcomes" role="group" aria-label="Filter by outcome">
-              {OUTCOMES.map(([id, label]) => (
+              {OUTCOMES.map(([id, label, icon]) => (
                 <button
                   type="button"
                   key={id}
@@ -150,7 +154,7 @@ export function HistoryScreen({ view, setView }: Props) {
                   aria-pressed={view.outcome === id}
                   onClick={() => setView({ ...view, outcome: id })}
                 >
-                  {label}
+                  <Icon name={icon} size={13} />{label}
                 </button>
               ))}
             </div>
@@ -166,7 +170,7 @@ export function HistoryScreen({ view, setView }: Props) {
           <h2>No past tasks yet</h2>
           <p className="muted">Finished, failed and cancelled tasks appear here, newest first.</p>
           <button type="button" className="btn primary" data-key="history-go-board" onClick={() => shell.go("board")}>
-            Open Board
+            <Icon name="board" size={14} />Open Board
           </button>
         </div>
       ) : groups.length === 0 ? (
@@ -183,7 +187,7 @@ export function HistoryScreen({ view, setView }: Props) {
               setTimeout(() => focusKey("search"));
             }}
           >
-            Clear filters
+            <Icon name="filter" size={14} />Clear filters
           </button>
         </div>
       ) : (
@@ -201,6 +205,7 @@ export function HistoryScreen({ view, setView }: Props) {
                     item={item}
                     agents={snapshot.agents}
                     onOpen={shell.openTask}
+                    fresh={motion.arrived(item.task.id) === "done"}
                   />
                 ))}
               </ul>
@@ -216,10 +221,13 @@ const HistoryRow = memo(function HistoryRow({
   item,
   agents,
   onOpen,
+  fresh,
 }: {
   item: PastItem;
   agents: readonly Agent[];
   onOpen: (id: string, options?: { tab?: "history"; focus?: string }) => void;
+  /** It was finished just now. */
+  fresh: boolean;
 }) {
   const { task } = item;
   return (
@@ -233,7 +241,7 @@ const HistoryRow = memo(function HistoryRow({
         <span className="history-top">
           <span className="history-id mono">{task.id}</span>
           <span className="history-title clip">{task.title}</span>
-          <Pill status={task.status} />
+          <Pill status={task.status} motion={fresh ? "once" : undefined} />
         </span>
         <span className="history-bottom">
           <Who id={task.to} agents={agents} size={15} />
@@ -251,7 +259,7 @@ const HistoryRow = memo(function HistoryRow({
         aria-label={`Continue ${task.id} ${task.title}`}
         onClick={() => onOpen(task.id, { tab: "history", focus: `#${NEXT_NOTE}` })}
       >
-        <Icon name="send" size={13} />Continue
+        <Icon name="continue" size={13} />Continue
       </button>
     </li>
   );

@@ -6,6 +6,7 @@ import { focusKey } from "../components/focus.ts";
 import { errorText, useNow, useNudges } from "../components/hooks.ts";
 import { Bars, Icon, Mark, Pill } from "../components/icons.tsx";
 import type { IconName } from "../components/icons.tsx";
+import { useMotion } from "../components/motion.ts";
 import { useOverlays } from "../components/overlays.tsx";
 import { BoardProgressBar, TaskProgressBar } from "../components/progress.tsx";
 import { clearSentGoal, isArchitectError, restoreLostGoal } from "../components/task-lock.ts";
@@ -28,6 +29,7 @@ interface ChatRequest {
 export function TeamScreen({ hidden, openColumn, chatRequest, onChatRequest }:
   ChatRequest & { hidden: boolean; openColumn: (stage: string) => void }) {
   const { snapshot, stale } = useShell();
+  const motion = useMotion();
   const working = snapshot.tasks.filter((t) => t.status === "running").length;
   const waiting = needsYou(snapshot.tasks).length;
   const line = stale
@@ -41,12 +43,14 @@ export function TeamScreen({ hidden, openColumn, chatRequest, onChatRequest }:
         <span className="grow" />
         <ol className="flow" aria-label="Where the tasks are">
           {STAGES.map((stage) => {
-            const count = inStage(snapshot.tasks, stage.statuses).length;
+            const inIt = inStage(snapshot.tasks, stage.statuses);
+            const count = inIt.length;
             return (
               <li key={stage.id}>
                 <button type="button" className={`stage${stage.you && count ? " you" : ""}`} data-key={`stage-${stage.id}`}
                   onClick={() => openColumn(stage.id)}>
-                  <Icon name={stage.id === "help" ? "blocked" : stage.id} size={14} />
+                  <Icon name={stage.id} size={14} motion={stage.id === "running" ? (count && !stale ? "loop" : undefined)
+                    : inIt.some((t) => motion.arrived(t.id)) ? "once" : undefined} />
                   <span className="stage-name">{stage.label}</span>
                   <strong>{count}</strong>
                 </button>
@@ -72,6 +76,13 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
   const { snapshot, bridge, team, architect: state } = shell;
   const { confirm } = useOverlays();
   const call = useCalls();
+  const motion = useMotion();
+  /** Counts what was sent, so that the plane flies again each time. */
+  const [sent, setSent] = useState(0);
+  const flew = (what: string) => {
+    motion.sent(what);
+    setSent((count) => count + 1);
+  };
   const [nudges] = useNudges(bridge);
   const terminal = useRef<TerminalHandle>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -228,6 +239,7 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
       const result = await call("goal", () => bridge.architect.sendGoal(text));
       if (!result) return;
       if (result.ok) {
+        flew("goal");
         setGoal((cur) => clearSentGoal(cur, text));
         setError("");
       } else setError(plainError(result));
@@ -244,6 +256,7 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
     try {
       const result = await bridge.architect.answerNudge(id, sendToCli);
       if (!result.ok) setNudgeError(plainError(result));
+      else if (sendToCli) flew("nudge");
     } catch (failure) {
       setNudgeError(errorText(failure));
     } finally {
@@ -270,7 +283,7 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
   return (
     <section className="architect" aria-labelledby="arch-title">
       <div className="term-bar">
-        <Icon name="terminal" />
+        <Icon name="architect" />
         <h2 id="arch-title">Architect</h2>
         <span className="muted">{provider}</span>
         <span className="grow" />
@@ -288,7 +301,9 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
           </span>
         )}
         {running && <span className="term-keys">Ctrl Tab leaves</span>}
-        {running && <button type="button" className="btn small" data-key="arch-stop" onClick={askStop}>Stop</button>}
+        {running && <button type="button" className="btn small" data-key="arch-stop" onClick={askStop}>
+          <Icon name="stop" size={13} />Stop
+        </button>}
       </div>
       <div className="term" role="group" aria-label="Architect command line">
         <TerminalPane ref={terminal} bridge={bridge} running={running} theme={shell.theme}
@@ -296,7 +311,7 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
         {elsewhere ? (
           <Cover icon="terminal" title="The architect is open in your terminal" text="Talk to it there." />
         ) : (!state || state.status === "off") && (
-          <Cover icon="terminal" title="The architect’s own command line runs here"
+          <Cover icon="architect" title="The architect’s own command line runs here"
             text={snapshot.tasks.length
               ? "It plans the work, hands out tasks and checks them."
               : "Type a goal below. The architect splits it into tasks for the agents."}>
@@ -305,18 +320,18 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
                 <div className="chat-start">
                   <button type="button" className="btn primary" data-key="arch-start" aria-describedby="last-chat"
                     disabled={!state || busy} onClick={() => void launch(goal.trim(), lastChat.id)}>
-                    {busy ? "Starting..." : "Continue last chat"}
+                    <Icon name="continue" size={14} />{busy ? "Starting..." : "Continue last chat"}
                   </button>
                   <button type="button" className="btn" data-key="arch-new" disabled={!state || busy}
                     onClick={() => void launch("")}>
-                    New chat
+                    <Icon name="newchat" size={14} />New chat
                   </button>
                 </div>
                 <p id="last-chat" className="muted last-chat"><LastChat chat={lastChat} /></p>
               </>
             ) : (
               <button type="button" className="btn primary" data-key="arch-start" disabled={!state || busy} onClick={() => void start()}>
-                {busy ? "Starting..." : "Start architect"}
+                <Icon name="power" size={14} />{busy ? "Starting..." : "Start architect"}
               </button>
             )}
           </Cover>
@@ -324,7 +339,7 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
       </div>
       {!elsewhere && (state?.status === "ended" || state?.status === "failed") && (
         <div className="term-end" role="status">
-          <Icon name={state.status === "failed" ? "failed" : "blocked"} />
+          <Icon name={state.status === "failed" ? "warning" : "off"} />
           <div className="grow">
             <p>
               {problem
@@ -339,14 +354,15 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
             <>
               <button type="button" className="btn primary" data-key="arch-start" aria-describedby="last-chat"
                 disabled={busy} onClick={() => void launch(goal.trim(), lastChat.id)}>
-                {busy ? "Starting..." : "Continue last chat"}
+                <Icon name="continue" size={14} />{busy ? "Starting..." : "Continue last chat"}
               </button>
               <button type="button" className="btn" data-key="arch-new" disabled={busy} onClick={() => void launch("")}>
-                New chat
+                <Icon name="newchat" size={14} />New chat
               </button>
             </>
           ) : (
             <button type="button" className="btn primary" data-key="arch-start" disabled={busy} onClick={() => void start()}>
+              <Icon name={problem ? "newchat" : "retry"} size={14} />
               {busy ? "Starting..." : problem ? "New chat" : "Start again"}
             </button>
           )}
@@ -356,15 +372,20 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
       {currentNudge && (
         <div className="nudges" role="region" aria-label="Message for the architect">
           <div className="nudge-head">
+            <Icon name="message" size={14} />
             <span className="nudge-from clip">
               {currentNudge.from || "An agent"} has a message for the architect
             </span>
             {moreNudges > 0 && <span className="nudge-more">and {moreNudges} more</span>}
             <span className="grow" />
             <button type="button" className="btn small quiet" data-key="nudge-dismiss" disabled={nudgeBusy}
-              onClick={() => void answerNudge(currentNudge.id, false)}>Dismiss</button>
+              onClick={() => void answerNudge(currentNudge.id, false)}>
+              <Icon name="close" size={13} />Dismiss
+            </button>
             <button type="button" className="btn small primary" data-key="nudge-send" disabled={!running || nudgeBusy}
-              onClick={() => void answerNudge(currentNudge.id, true)}>Send</button>
+              onClick={() => void answerNudge(currentNudge.id, true)}>
+              <Icon key={sent} name="send" size={13} motion={motion.justSent("nudge") ? "once" : undefined} />Send
+            </button>
           </div>
           <div className="nudge-text" tabIndex={0} aria-label="Message text">{currentNudge.text}</div>
           {nudgeError && <p className="error wrap" role="alert">{nudgeError}</p>}
@@ -377,15 +398,17 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
             placeholder="For example: add gift cards to checkout" aria-describedby={error ? "goal-error" : undefined}
             onChange={(e) => { setGoal(e.target.value); setError(""); }} />
           <button type="submit" className="btn primary" data-key="goal-send" disabled={elsewhere || busy || !state}>
-            <Icon name="send" size={14} />Send
+            <Icon key={sent} name="send" size={14} motion={motion.justSent("goal") ? "once" : undefined} />Send
           </button>
         </div>
         {error && <p className="error" id="goal-error" role="alert">{error}</p>}
         {!elsewhere && !running && lastChat && goal.trim() && (
-          <p className="note-line">Send starts a new chat. Continue last chat takes this goal with it.</p>
+          <p className="note-line with-icon">
+            <Icon name="info" size={13} />Send starts a new chat. Continue last chat takes this goal with it.
+          </p>
         )}
         {!elsewhere && (team.status === "off" || team.status === "failed") && (
-          <p className="note-line">The team is off, so tasks wait until you start it.</p>
+          <p className="note-line with-icon"><Icon name="off" size={13} />The team is off, so tasks wait until you start it.</p>
         )}
       </form>
     </section>
@@ -417,6 +440,7 @@ function Cover({ icon, title, text, children }: { icon: IconName; title: string;
 
 function Needs() {
   const { snapshot, openTask } = useShell();
+  const motion = useMotion();
   const list = needsYou(snapshot.tasks);
   const word: Record<string, string> = { review: "Check it", blocked: "Help", failed: "Look" };
   return (
@@ -428,9 +452,9 @@ function Needs() {
         <ul>
           {list.map((t) => (
             <li key={t.id}>
-              <button type="button" className={`need ${t.status}`} data-key={`need-${t.id}`} onClick={() => openTask(t.id)}>
+              <button type="button" className={`need ${t.status}${motion.arrived(t.id) === "review" ? " arrive" : ""}`} data-key={`need-${t.id}`} onClick={() => openTask(t.id)}>
                 <span className="need-top">
-                  <Pill status={t.status} />
+                  <Pill status={t.status} motion={motion.arrived(t.id) ? "once" : undefined} />
                   <Mark id={t.to} agents={snapshot.agents} size={14} />
                   <span className="sr">{t.to}</span>
                   <span className="need-title clip">{t.title}</span>
@@ -444,7 +468,7 @@ function Needs() {
           ))}
         </ul>
       ) : (
-        <p className="empty-note"><Icon name="done" size={18} />Nothing needs you right now.</p>
+        <p className="empty-note"><Icon name="check" size={18} />Nothing needs you right now.</p>
       )}
     </section>
   );
@@ -480,8 +504,8 @@ function AgentCard({ agent, excluded }: { agent: Agent; excluded: boolean }) {
   let pill;
   if (stale) pill = <span className="pill"><Icon name="offline" size={13} />Unknown</span>;
   else if (working) pill = <span className="pill working"><Bars />Working</span>;
-  else if (excluded || !on) pill = <span className="pill"><Icon name="blocked" size={13} />Off</span>;
-  else pill = <span className="pill"><Icon name="queued" size={13} />Free</span>;
+  else if (excluded || !on) pill = <span className="pill"><Icon name="off" size={13} />Off</span>;
+  else pill = <span className="pill"><Icon name="free" size={13} />Free</span>;
 
   const body = (
     <>

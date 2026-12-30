@@ -1,0 +1,162 @@
+/* How the icons move. Motion says that work is going on, that something just
+   changed, or what a button does. Only transform, opacity and stroke-dashoffset
+   move, and every state reads the same with no motion at all.
+
+   A part names its motion in --hover: once, on the button under the pointer or
+   the keyboard, and the same once right after a change. --self does that for the
+   whole icon, and --once-self is what the whole icon does after a change only.
+   A part never changes its motion after a change: under a resting pointer, a
+   new name would play it again on the next refresh. */
+
+.icon { overflow: visible; }
+.icon > path { transform-box: view-box; transform-origin: 12px 12px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(.btn, .nav, .project, .stage, .seg button, .tabs button, .chip, .menu button, .card-more, .recent, .next):where(:hover, :focus-visible):where(:not(:disabled)) .icon {
+    animation: var(--self, none) var(--time, 260ms) ease-out;
+  }
+  :where(.btn, .nav, .project, .stage, .seg button, .tabs button, .chip, .menu button, .card-more, .recent, .next):where(:hover, :focus-visible):where(:not(:disabled)) .icon > path {
+    animation: var(--hover, none) var(--time, 260ms) ease-out;
+  }
+  .icon.m-once { animation: var(--once-self, var(--self, none)) 420ms ease-out; }
+  .icon.m-once > path { animation: var(--hover, none) 420ms ease-out; }
+
+  /* a line that can draw itself: the whole of it, until it is asked to */
+  .icon > path[pathLength] { stroke-dasharray: 1 2; }
+
+  /* ---------- while something is going on ---------- */
+  .icon.i-running.m-loop > .p-ring { stroke-dasharray: 0.72 0.28; animation: icon-turn 1.8s linear infinite; }
+  .icon.i-starting.m-loop > .p-spin,
+  .icon.i-stopping.m-loop > .p-spin { animation: icon-turn 1.1s linear infinite; }
+  .icon.i-offline.m-loop > .p-waves { animation: icon-dim 1.6s ease-in-out infinite; }
+
+  /* ---------- right after a change ---------- */
+  .card.arrive, .need.arrive { animation: arrive 360ms ease-out; }
+  .badge.bump { animation: bump 400ms ease-out; }
+
+  /* ---------- screens ---------- */
+  .i-team > .p-front { --hover: icon-hop; }
+  .i-team > .p-back { --hover: icon-right; }
+  .i-board > .p-col1, .i-board > .p-col3 { --hover: icon-squash; transform-origin: 12px 4.5px; }
+  .i-board > .p-col2 { --hover: icon-stretch; transform-origin: 12px 4.5px; }
+  .i-history { --time: 300ms; }
+  .i-history > .p-hand { --hover: icon-turn; }
+  .i-agents > .p-knoba { --hover: icon-slide-left; }
+  .i-agents > .p-knobb { --hover: icon-slide-right; }
+
+  /* ---------- states ---------- */
+  .i-queued { --time: 300ms; }
+  .i-queued > .p-hand { --hover: icon-turn; }
+  .i-running > .p-play { --hover: icon-right; }
+  .i-review > .p-pupil { --hover: icon-look; }
+  .i-blocked > .p-bars { --hover: icon-squash; }
+  .i-failed, .i-warning { --self: icon-shake; }
+  .i-done > .p-tick, .i-check > .p-tick, .i-approved > .p-tick, .i-approved > .p-tick2,
+  .i-cancelled > .p-slash, .i-offline > .p-slash { --hover: icon-draw; }
+  .i-help { --self: icon-quarter; }
+  .i-lock > .p-shackle { --hover: icon-up; }
+
+  /* ---------- actions ---------- */
+  .i-sentback > .p-turn { --hover: icon-left; }
+  .i-followup > .p-turn, .i-continue > .p-go, .i-open > .p-go, .i-arrow > .p-tip { --hover: icon-right; }
+  .i-retry { --time: 300ms; }
+  .i-retry > .p-turn { --hover: icon-turn; }
+  .i-stop > .p-block { --hover: icon-press; }
+  .i-edit > .p-pen { --hover: icon-write; }
+  .i-trash > .p-lid { --hover: icon-lid; transform-origin: 5px 7px; }
+  .i-up > .p-arrow, .i-top > .p-arrow { --hover: icon-up; }
+  .i-down > .p-arrow, .i-filter > .p-funnel, .i-power > .p-stem { --hover: icon-down; }
+  .i-send { --once-self: icon-fly; }
+  .i-send > .p-plane { --hover: icon-takeoff; }
+  .i-plus > .p-cross, .i-close > .p-cross, .i-newchat > .p-cross { --hover: icon-quarter; }
+  .i-copy > .p-front { --hover: icon-slip; }
+
+  /* ---------- finding and moving around ---------- */
+  .i-search > .p-glass { --hover: icon-peek; }
+  .i-folder > .p-folder { --hover: icon-up; }
+  .i-more > path { --hover: icon-hop; }
+  .i-more > .p-dot2 { animation-delay: 50ms; }
+  .i-more > .p-dot3 { animation-delay: 100ms; }
+  .i-keyboard > .p-keys { --hover: icon-down; }
+  .i-keyboard > .p-space { --hover: icon-narrow; }
+
+  /* ---------- team and architect ---------- */
+  .i-live > .p-near, .i-live > .p-far { --hover: icon-dim; }
+  .i-live > .p-far { animation-delay: 60ms; }
+  .i-starting > .p-spin, .i-stopping > .p-spin { --hover: icon-turn; }
+  .i-starting > .p-core { --hover: icon-up; }
+  .i-stopping > .p-core { --hover: icon-press; }
+  .i-off > .p-knob { --hover: icon-across; }
+  .i-free > .p-steam { --hover: icon-steam; }
+  .i-architect, .i-moon, .i-missing, .i-note { --self: icon-rock; }
+  .i-terminal > .p-cursor { --hover: icon-blink; }
+  .i-elsewhere > .p-out { --hover: icon-takeoff; }
+  .i-chat { --self: icon-pop; }
+
+  /* ---------- entries, tabs and notes ---------- */
+  .i-brief > .p-lines, .i-log > .p-lines, .i-tasks > .p-tick { --hover: icon-draw; }
+  .i-result > .p-flag { --hover: icon-wave; transform-origin: 5.5px 9px; }
+  .i-changes > .p-plus { --hover: icon-press; transform-origin: 12px 9px; }
+  .i-changes > .p-minus { --hover: icon-narrow; }
+  .i-message > .p-flap { --hover: icon-squash; transform-origin: 12px 6.5px; }
+  .i-info > .p-mark, .i-priority > path { --hover: icon-hop; }
+  .i-priority > .p-upper { animation-delay: 60ms; }
+  .i-effort-low > path, .i-effort-medium > path, .i-effort-high > path { --hover: icon-grow; transform-origin: 12px 19px; }
+
+  /* ---------- theme ---------- */
+  .i-sun > .p-rays { --hover: icon-eighth; }
+  .i-sun > .p-core { --hover: icon-press; }
+  .i-auto > .p-half { --hover: icon-turn; }
+}
+
+/* Every one ends where the drawing is, so a motion that is cut short leaves no trace. */
+@keyframes icon-turn { from { transform: rotate(-360deg); } }
+@keyframes icon-quarter { from { transform: rotate(-90deg); } }
+@keyframes icon-eighth { from { transform: rotate(-45deg); } }
+@keyframes icon-draw { from { stroke-dashoffset: 1.05; } }
+@keyframes icon-up { 50% { transform: translateY(-2px); } }
+@keyframes icon-down { 50% { transform: translateY(1.8px); } }
+@keyframes icon-left { 50% { transform: translateX(-2.2px); } }
+@keyframes icon-right { 50% { transform: translateX(2.2px); } }
+@keyframes icon-hop { 50% { transform: translateY(-2.4px); } }
+@keyframes icon-takeoff { 50% { transform: translate(2px, -2px); } }
+@keyframes icon-fly {
+  45% { transform: translate(10px, -10px); opacity: 0; }
+  46% { transform: translate(-8px, 8px); opacity: 0; }
+}
+@keyframes icon-slide-left { 50% { transform: translateX(-4px); } }
+@keyframes icon-slide-right { 50% { transform: translateX(4px); } }
+@keyframes icon-across { 50% { transform: translateX(7px); } }
+@keyframes icon-look {
+  30% { transform: translateX(-2.5px); }
+  70% { transform: translateX(2.5px); }
+}
+@keyframes icon-squash { 50% { transform: scaleY(0.55); } }
+@keyframes icon-stretch { 50% { transform: scaleY(1.5); } }
+@keyframes icon-narrow { 50% { transform: scaleX(0.5); } }
+@keyframes icon-grow { from { transform: scaleY(0.3); } }
+@keyframes icon-press { 50% { transform: scale(0.65); } }
+@keyframes icon-pop { 50% { transform: scale(1.14); } }
+@keyframes icon-wave { 50% { transform: scaleX(0.75) skewY(8deg); } }
+@keyframes icon-lid { 50% { transform: rotate(-28deg); } }
+@keyframes icon-write {
+  35% { transform: translate(1.5px, -1.5px) rotate(8deg); }
+  70% { transform: translate(-1px, 0.5px) rotate(-5deg); }
+}
+@keyframes icon-peek { 50% { transform: translate(-1.5px, -1.5px); } }
+@keyframes icon-slip { 50% { transform: translate(1.6px, 1.6px); } }
+@keyframes icon-shake {
+  25% { transform: translateX(-1.5px); }
+  75% { transform: translateX(1.5px); }
+}
+@keyframes icon-rock {
+  30% { transform: rotate(-12deg); }
+  70% { transform: rotate(9deg); }
+}
+@keyframes icon-blink { 50% { opacity: 0; } }
+@keyframes icon-dim { 50% { opacity: 0.3; } }
+@keyframes icon-steam { 50% { transform: translateY(-2px); opacity: 0.35; } }
+@keyframes arrive {
+  from { transform: translateY(-8px) scale(0.97); opacity: 0; }
+}
+@keyframes bump { 45% { transform: scale(1.35); } }

@@ -3,47 +3,24 @@ import type { ReactElement } from "react";
 import type { Agent, Status } from "../../shared/types.ts";
 import { agentName, lookOf } from "../lib/agents.ts";
 import type { Shape } from "../lib/agents.ts";
+import { ICON_PARTS } from "../lib/icons.ts";
+import type { IconName, IconPart } from "../lib/icons.ts";
 import { STATUS_WORDS } from "../lib/tasks.ts";
 
-const ICONS = {
-  team: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 11.5a3 3 0 1 0 0-6M17 14.3c2.4.6 4 2.8 4 5.7",
-  board: "M4 4h4v16H4zM10 4h4v10h-4zM16 4h4v13h-4z",
-  history: "M4 12a8 8 0 1 0 2.3-5.6L4 8.5M4 4.5v4h4M12 8v4l2.8 1.8",
-  agents: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
-  plus: "M12 5v14M5 12h14",
-  search: "M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5L20 20",
-  queued: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7.5V12l3 2",
-  running: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM10 8.5l5.5 3.5-5.5 3.5z",
-  review: "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
-  blocked: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.5 9v6M14.5 9v6",
-  failed: "M12 4l9 16H3zM12 10v4.5M12 17.4v.1",
-  done: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM8 12.3l2.8 2.8L16.2 9.5",
-  cancelled: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM6 18L18 6",
-  lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
-  folder: "M3 6.5h6l2 2.5h10v10H3z",
-  more: "M5 12h.01M12 12h.01M19 12h.01",
-  close: "M6 6l12 12M18 6L6 18",
-  terminal: "M3 4.5h18v15H3zM7 9l3 3-3 3M12.5 15H17",
-  check: "M5 12.5l4.5 4.5L19 7.5",
-  back: "M9 6L4 11l5 5M4 11h10a6 6 0 0 1 6 6v2",
-  stop: "M7 7h10v10H7z",
-  retry: "M5 12a7 7 0 1 0 2.2-5.1M5 3.5V8h4.5",
-  edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
-  trash: "M5 7h14M10 7V4.5h4V7M7 7l1 13h8l1-13",
-  offline: "M4 4l16 16M8.5 16a5 5 0 0 1 7 0M5 12.5a10 10 0 0 1 3.5-2.3M2 9a15 15 0 0 1 3.5-2.5M12 19.5v.1M12 8a11 11 0 0 1 7 4.5M10 4.6A15 15 0 0 1 22 9",
-  send: "M4 12l16-8-6 16-3-6.5z",
-  theme: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 3v18M12 7l4 4M12 12l5.5 5",
-  arrow: "M9 6l6 6-6 6",
-} as const;
+export type { IconName };
+/** "loop" while something really is going on, "once" right after it changed. */
+export type IconMotion = "loop" | "once";
 
-export type IconName = keyof typeof ICONS;
-
-export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+export function Icon({ name, size = 16, motion }: { name: IconName; size?: number; motion?: IconMotion }) {
+  const parts: readonly IconPart[] = ICON_PARTS[name];
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-      strokeWidth={name === "more" ? 3 : 1.8} strokeLinecap="round" strokeLinejoin="round"
-      aria-hidden="true" focusable="false">
-      <path d={ICONS[name]} />
+      strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"
+      className={`icon i-${name}${motion ? ` m-${motion}` : ""}`}>
+      {parts.map((p) => (
+        <path key={p.name} className={`p-${p.name}`} d={p.d} pathLength={p.draw ? 1 : undefined}
+          strokeWidth={p.width} fill={p.solid ? "currentColor" : undefined} opacity={p.faint ? 0.38 : undefined} />
+      ))}
     </svg>
   );
 }
@@ -75,8 +52,8 @@ export function Who({ id, agents, size = 16 }: { id: string; agents: readonly Ag
   return <span className="who"><Mark id={id} agents={agents} size={size} />{agentName(id)}</span>;
 }
 
-export function Pill({ status }: { status: Status }) {
-  return <span className={`pill ${status}`}><Icon name={status} size={13} />{STATUS_WORDS[status]}</span>;
+export function Pill({ status, motion }: { status: Status; motion?: IconMotion }) {
+  return <span className={`pill ${status}`}><Icon name={status} size={13} motion={motion} />{STATUS_WORDS[status]}</span>;
 }
 
 /** Three moving bars, shown only while an agent really works. */

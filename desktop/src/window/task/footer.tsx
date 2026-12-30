@@ -34,7 +34,7 @@ export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
             view();
           }}>Cancel</button>
           <button type="submit" form="edit-form" className="btn primary big" data-key="edit-save"
-            disabled={off || task.status === "running"}>Save</button>
+            disabled={off || task.status === "running"}><Icon name="check" size={14} />Save</button>
         </div>
       </div>
     );
@@ -55,7 +55,7 @@ export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
   const requeue = (cls: string, shortcut?: "r") =>
     button("act-requeue", "Queue again", "retry", cls, () => void actions.requeue(task), shortcut);
   // Opens the message box at the end of the conversation.
-  const goOn = (cls: string) => button("act-continue", "Continue", "send", cls, () => {
+  const goOn = (cls: string) => button("act-continue", "Continue", "continue", cls, () => {
     shell.setOpen({ id: task.id, tab: "history", mode: "view" });
     setTimeout(() => document.getElementById(NEXT_NOTE)?.focus());
   });
@@ -64,11 +64,11 @@ export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
   if (task.status === "review") {
     left = edit;
     right = [
-      button("act-back", "Send back", "back", "big", () => {
+      button("act-back", "Send back", "sentback", "big", () => {
         shell.setOpen({ id: task.id, tab: "result", mode: "sendBack" });
         setTimeout(() => document.getElementById("note")?.focus());
       }, "r"),
-      button("act-approve", "Approve", "check", "primary big", () => void actions.approve(task), "a"),
+      button("act-approve", "Approve", "approved", "primary big", () => void actions.approve(task), "a"),
     ];
   } else if (task.status === "running") {
     right = button("act-stop", "Stop", "stop", "danger big", () => actions.askStop(task));
@@ -144,7 +144,7 @@ function SendBack({ task }: { task: Task }) {
       return;
     }
     clear();
-    toast(`Sent back ${task.id}. It is in the queue again.`);
+    toast(`Sent back ${task.id}. It is in the queue again.`, { icon: "sentback" });
     if (mounted.current) close();
   }
 
@@ -169,7 +169,7 @@ function SendBack({ task }: { task: Task }) {
       <div className="row end">
         <button type="button" className="btn" data-key="note-cancel" onClick={() => { clear(); close(); }}>Cancel</button>
         <button type="submit" className="btn primary" data-key="note-send" disabled={!note.trim() || !shell.canWrite || locked}>
-          <Icon name="back" size={14} />Send back
+          <Icon name="sentback" size={14} />Send back
         </button>
       </div>
     </form>

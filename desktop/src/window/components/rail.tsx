@@ -7,6 +7,7 @@ import { errorText } from "./hooks.ts";
 import type { Theme } from "./hooks.ts";
 import { Brand, Icon, KeyCap } from "./icons.tsx";
 import type { IconName } from "./icons.tsx";
+import { useMotion } from "./motion.ts";
 import { useOverlays } from "./overlays.tsx";
 import { showShortcuts } from "./shortcuts.tsx";
 
@@ -18,9 +19,11 @@ const NAV: { id: Screen; label: string; icon: IconName; key: string }[] = [
 ];
 const THEMES: Theme[] = ["system", "light", "dark"];
 const THEME_NAMES: Record<Theme, string> = { system: "Auto", light: "Light", dark: "Dark" };
+const THEME_ICONS: Record<Theme, IconName> = { system: "auto", light: "sun", dark: "moon" };
 
 export function Rail() {
   const shell = useShell();
+  const motion = useMotion();
   const waiting = needsYou(shell.snapshot.tasks).length;
   const nextTheme = THEMES[(THEMES.indexOf(shell.theme) + 1) % THEMES.length]!;
   return (
@@ -39,7 +42,12 @@ export function Rail() {
             aria-current={shell.screen === n.id ? "page" : undefined} onClick={() => shell.go(n.id)}>
             <Icon name={n.icon} size={18} />
             <span className="nav-label">{n.label}</span>
-            {n.id === "team" && waiting > 0 && <span className="badge">{waiting}<span className="sr"> need you</span></span>}
+            {n.id === "team" && waiting > 0 && (
+              // Keyed by the number, so that each rise moves it.
+              <span key={waiting} className={`badge${motion.badgeUp() ? " bump" : ""}`}>
+                {waiting}<span className="sr"> need you</span>
+              </span>
+            )}
           </button>
         ))}
       </nav>
@@ -50,19 +58,19 @@ export function Rail() {
       <div className="grow" />
       <button type="button" className="btn quiet shortcuts-open" data-key="shortcuts" aria-label="Keyboard shortcuts"
         title="Keyboard shortcuts (?)" aria-keyshortcuts="?" onClick={showShortcuts}>
-        <span>Shortcuts</span><KeyCap>?</KeyCap>
+        <Icon name="keyboard" size={14} /><span>Shortcuts</span><KeyCap>?</KeyCap>
       </button>
       <TeamControl />
       <div className="seg theme-full" role="group" aria-label="Theme">
         {THEMES.map((t) => (
           <button type="button" key={t} data-key={`theme-${t}`} aria-pressed={shell.theme === t} onClick={() => shell.setTheme(t)}>
-            {THEME_NAMES[t]}
+            <Icon name={THEME_ICONS[t]} size={13} />{THEME_NAMES[t]}
           </button>
         ))}
       </div>
       <button type="button" className="btn quiet theme-small" data-key="theme-cycle" title={`Theme: ${THEME_NAMES[shell.theme]}`}
         onClick={() => shell.setTheme(nextTheme)}>
-        <Icon name="theme" /><span>{THEME_NAMES[shell.theme]}</span>
+        <Icon name={THEME_ICONS[shell.theme]} /><span>{THEME_NAMES[shell.theme]}</span>
       </button>
     </header>
   );
@@ -72,12 +80,14 @@ function TeamControl() {
   const { team, stale } = useShell();
   const actions = useActions();
   const look = {
-    off: { text: "Team is off", kind: "off", icon: "blocked" },
-    starting: { text: "Starting team", kind: "off", icon: "queued" },
-    running: { text: "Team is on", kind: "on", icon: "running" },
-    stopping: { text: "Stopping team", kind: "off", icon: "queued" },
-    busy: { text: team.status === "busy" && team.owner === "tmux" ? "Run in terminal" : "Run elsewhere", kind: "other", icon: "terminal" },
-    failed: { text: "Team stopped", kind: "bad", icon: "failed" },
+    off: { text: "Team is off", kind: "off", icon: "off" },
+    starting: { text: "Starting team", kind: "off", icon: "starting" },
+    running: { text: "Team is on", kind: "on", icon: "live" },
+    stopping: { text: "Stopping team", kind: "off", icon: "stopping" },
+    busy: team.status === "busy" && team.owner === "tmux"
+      ? { text: "Run in terminal", kind: "other", icon: "terminal" }
+      : { text: "Run elsewhere", kind: "other", icon: "elsewhere" },
+    failed: { text: "Team stopped", kind: "bad", icon: "warning" },
   }[team.status] as { text: string; kind: string; icon: IconName };
   const running = team.status === "running";
   const startable = !stale && (team.status === "off" || team.status === "failed");
@@ -85,10 +95,16 @@ function TeamControl() {
   return (
     <div className={`team-state ${lost ? "bad" : look.kind}`}>
       <div className="team-word" role="status">
-        <Icon name={lost ? "offline" : look.icon} size={14} /><span>{lost ? "No connection" : look.text}</span>
+        <Icon name={lost ? "offline" : look.icon} size={14}
+          motion={!stale && (team.status === "starting" || team.status === "stopping") ? "loop" : undefined} />
+        <span>{lost ? "No connection" : look.text}</span>
       </div>
-      {running && <button type="button" className="btn small" data-key="team-power" onClick={actions.askStopTeam}>Stop team</button>}
-      {startable && <button type="button" className="btn primary" data-key="team-power" onClick={actions.startTeam}>Start team</button>}
+      {running && <button type="button" className="btn small" data-key="team-power" onClick={actions.askStopTeam}>
+        <Icon name="power" size={14} />Stop team
+      </button>}
+      {startable && <button type="button" className="btn primary" data-key="team-power" onClick={actions.startTeam}>
+        <Icon name="power" size={14} />Start team
+      </button>}
     </div>
   );
 }
@@ -105,17 +121,18 @@ export function Banner() {
     );
     return (
       <div className="banner bad drag" role="alert">
-        <Icon name="offline" size={18} />
+        {/* The window keeps asking while this is up. */}
+        <Icon name="offline" size={18} motion="loop" />
         <p className="grow wrap"><strong>Lost connection to the team. </strong>
           You see the last known board. Buttons are off until it is back.</p>
-        <button type="button" className="btn" data-key="retry" onClick={retry}>Try again</button>
+        <button type="button" className="btn" data-key="retry" onClick={retry}><Icon name="retry" size={14} />Try again</button>
       </div>
     );
   }
   if (team.status === "busy") {
     return (
       <div className="banner warn drag" role="status">
-        <Icon name="terminal" size={18} />
+        <Icon name={team.owner === "tmux" ? "terminal" : "elsewhere"} size={18} />
         <p className="grow">
           <strong>The team is already running {team.owner === "tmux" ? "in the terminal" : "outside this app"}. </strong>
           You can watch and approve here. To run it from this app, stop it there with <code>nova-agents kill</code>.
@@ -126,9 +143,11 @@ export function Banner() {
   if (team.status === "failed") {
     return (
       <div className="banner bad drag" role="alert">
-        <Icon name="failed" size={18} />
+        <Icon name="warning" size={18} />
         <p className="grow wrap"><strong>The team stopped with a problem. </strong>{team.message}</p>
-        <button type="button" className="btn" data-key="team-again" onClick={actions.startTeam}>Start again</button>
+        <button type="button" className="btn" data-key="team-again" onClick={actions.startTeam}>
+          <Icon name="retry" size={14} />Start again
+        </button>
       </div>
     );
   }

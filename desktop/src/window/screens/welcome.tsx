@@ -67,7 +67,7 @@ export function Welcome({ bridge, onOpened }: { bridge: Bridge; onOpened: () => 
   });
 
   const copy = () => bridge.app.copy(steps!.commands.join("\n")).then(
-    () => toast("Copied"),
+    () => toast("Copied", { icon: "copy" }),
     () => toast("Could not copy. Select the text and copy it.", { bad: true }),
   );
 
@@ -102,13 +102,13 @@ export function Welcome({ bridge, onOpened }: { bridge: Bridge; onOpened: () => 
                 <p className="hint wrap">{steps.text} The app does not do it for you.</p>
                 <pre tabIndex={0} aria-label="Commands">{steps.commands.join("\n")}</pre>
                 <div className="row">
-                  <button type="button" className="btn" data-key="copy" onClick={copy}>Copy</button>
+                  <button type="button" className="btn" data-key="copy" onClick={copy}><Icon name="copy" size={14} />Copy</button>
                   <button type="button" className="btn primary" data-key="setup-check"
                     onClick={() => void attempt(async () => {
                       const status = await bridge.projects.inspect(setup.path);
-                      if (status !== "ready") toast("Not ready yet. Run the steps, then check again.");
+                      if (status !== "ready") toast("Not ready yet. Run the steps, then check again.", { icon: "info" });
                       await use(setup.path, status);
-                    })}>Check again</button>
+                    })}><Icon name="retry" size={14} />Check again</button>
                   <span className="grow" />
                   <button type="button" className="btn quiet" data-key="setup-close" onClick={() => setSetup(null)}>Close</button>
                 </div>
@@ -156,9 +156,9 @@ export function Welcome({ bridge, onOpened }: { bridge: Bridge; onOpened: () => 
                     <div className="row">
                       <strong className="mono cli-name">{tool.bin}</strong>
                       <span className="muted grow clip">for {tool.used}</span>
-                      {!tools ? <span className="pill">Checking</span>
-                        : found ? <span className="pill done" title={found}><Icon name="done" size={13} />Installed</span>
-                        : <span className="pill"><Icon name="cancelled" size={13} />Not found</span>}
+                      {!tools ? <span className="pill"><Icon name="starting" size={13} />Checking</span>
+                        : found ? <span className="pill done" title={found}><Icon name="check" size={13} />Installed</span>
+                        : <span className="pill"><Icon name="missing" size={13} />Not found</span>}
                     </div>
                     {found && tool.login && (
                       <p className="hint">
@@ -171,9 +171,13 @@ export function Welcome({ bridge, onOpened }: { bridge: Bridge; onOpened: () => 
               })}
             </ul>
             {tools && !tools.fromShell && (
-              <p className="hint">Your shell did not answer, so only the usual folders were searched.</p>
+              <p className="hint with-icon">
+                <Icon name="warning" size={13} />Your shell did not answer, so only the usual folders were searched.
+              </p>
             )}
-            <p className="hint">Nova Agents never asks for a password. You sign in inside each tool.</p>
+            <p className="hint with-icon">
+              <Icon name="info" size={13} />Nova Agents never asks for a password. You sign in inside each tool.
+            </p>
           </section>
         </div>
       </div>

@@ -86,36 +86,43 @@ When you open the app with no project selected, you see:
 
 ## 4. Using the app
 
-The left rail lets you switch projects, move between **Team** (`1`), **Board** (`2`), and **Agents** (`3`), create a **New task** (`N`), view **Shortcuts** (`?`), **Start team** / **Stop team**, and switch theme (**Auto**, **Light**, **Dark**).
+The left rail lets you switch projects, move between **Team** (`1`), **Board** (`2`), **History** (`3`), and **Agents** (`4`), create a **New task** (`N`), view **Shortcuts** (`?`), **Start team** / **Stop team**, and switch theme (**Auto**, **Light**, **Dark**).
 
 ### Team (`1`)
 
 - **Architect terminal**: an embedded terminal running the architect (`claude`, `codex`, or `gemini`). Click **Start architect** or type a goal in the box below to start it and send your first goal. Press `Ctrl+Tab` to move focus out of the terminal.
+- **Continuing architect chats**: starting an architect chat saves its session ID and first goal title in `.orchestra/state/architect-chats.json` (up to 50 newest chats). After you stop the architect or quit and reopen the app, **Continue last chat** reopens that saved session in the same CLI (`claude`, `codex`, or `agy`), and **New chat** starts a fresh one. Unlike continuing a task, this is a real CLI session resume; the chat transcript stays in the CLI's own storage. If a saved chat was deleted from the CLI's storage or removed from the list, the app shows a message saying it could not be reopened and does not start a new chat by itself.
 - **Messages for the architect**: when a worker sends a message to the architect, it waits in a box above the goal field until you click **Send** or **Dismiss**.
 - **Needs you**: lists tasks in `review`, `blocked`, or `failed` so you can jump straight to them.
-- **Agents**: live cards showing each worker (`Working`, `Free`, or `Off`), its active task, elapsed time, model, and latest output line.
-- **Stage bar**: top counts for `Queued`, `Running`, `Review`, `Needs help`, and `Done`. Click any stage to jump to that column on the Board.
+- **Agents**: live cards showing each worker (`Working`, `Free`, or `Off`), its active task, progress bar, elapsed time, model, and latest output line.
+- **Stage bar and board progress**: top counts for `Queued`, `Running`, `Review`, `Needs help`, and `Done` (click any stage to jump to that column on the Board), plus a board progress bar whenever tasks are open.
 
 ### Board (`2`)
 
 - **Columns**: `Queued`, `Running`, `Review`, `Needs help` (`blocked` and `failed`), and `Done` (with a button to show or hide `cancelled` tasks).
+- **Progress bars**: while tasks are open, a progress bar at the top of **Team** and **Board** shows how many tasks in the current batch are done, waiting for review, or running. Each running task also shows its own progress bar on its board card, agent card, and task panel. When the agent prints a progress line (such as `PROGRESS 2/5: writing the checks`), the bar fills by reported step; when no step has been reported, the app shows an indeterminate bar and elapsed time without inventing a percentage.
 - **Search and filter**: press `/` to search tasks, or click an agent chip at the top to filter by one agent.
 - **Reorder and assign**: drag a queued task up or down inside **Queued** (or press `Alt+Up` / `Alt+Down`) to change its order and priority. Drag a queued task onto an agent chip at the top to assign it to that agent.
 - **Card actions**: right-click a card, click its `...` button, or press `Shift+F10` to open the card menu (open, approve, send back, move up/down/top, give to an agent, change effort, edit, queue again, stop/cancel, or remove). On a focused card in review, press `A` to approve or `R` to send back; on a blocked or failed card, press `R` to queue again.
+
+### History (`3`)
+
+- **Tasks**: lists every finished (`done`), `failed`, and `cancelled` task, newest first, grouped by day (`Today`, `Yesterday`, and date). Press `/` to search across task IDs, titles, briefs, and results, or filter by agent and outcome (`All`, `Done`, `Failed`, `Cancelled`). Click any row to open its **Conversation** tab, or click **Continue** to open the task with the follow-up box focused.
+- **Architect chats**: switch to **Architect chats** to view saved architect sessions, newest first, with provider and last-used time. Click **Continue** to reopen a chat in the **Team** terminal using the CLI that created it, or **Remove from list** to take it off Nova Agents' list without deleting it from the CLI's own history. Projects on an older `.orchestra` engine hide this toggle.
 
 ### Task panel
 
 Click any card (or press `Enter` / `Space`) to open its panel with five tabs:
 
-- **Brief**: shows the task description, any previous send-back notes, acceptance check (`Done when`), allowed files, folder, priority, and who added it. Click **Edit** to change a non-running task.
+- **Brief**: shows the task description, any previous send-back or follow-up notes, acceptance check (`Done when`), allowed files, folder, priority, and who added it. Click **Edit** to change a non-running task.
 - **Live log**: shows the newest 256 KB of `state/logs/<id>.log` and refreshes automatically while the task runs.
 - **Changes**: shows a best-guess git diff for the task's listed files (including untracked files, capped at 1 MB). Because agents share one working folder, lines from another task may appear here too.
 - **Result**: parses the agent's `## RESULT` section into status, summary, files changed, checks reported by the agent, and notes.
-- **History**: shows the timeline of events and attempt count for the task.
+- **Conversation**: shows the brief, each run and its result, follow-up and send-back messages, and small events in order. For any task in `review`, `done`, `failed`, `blocked`, or `cancelled`, a **Continue this task** box at the bottom lets you write what should happen next (optionally picking a different agent or effort) and put the same ticket back in the queue (`Cmd+Return` or `Ctrl+Return` sends). Continuing a task gives the agent the written conversation and the files already on disk, not its old CLI session. On an older `.orchestra` engine without `orch continue`, the app falls back to sending the task back with your note.
 
-At the bottom of the panel, you can **Approve** (`A`), **Send back** (`R`, requires a note; `Cmd+Return` or `Ctrl+Return` sends), **Stop** / **Cancel task**, **Queue again** (`R`), or **Remove** (with an **Undo** toast).
+At the bottom of the panel, you can **Approve** (`A`), **Send back** (`R`, requires a note; `Cmd+Return` or `Ctrl+Return` sends), **Continue** (jumps to the Conversation message box), **Stop** / **Cancel task**, **Queue again** (`R`), or **Remove** (with an **Undo** toast).
 
-### Agents and models (`3`)
+### Agents and models (`4`)
 
 - **Architect**: choose `claude`, `codex`, or `gemini` (takes effect the next time the architect starts).
 - **Workers**: turn each worker agent on or off, or set the model for `low`, `medium`, and `high` effort. Built-in overrides show a **Reset** link to return to `config.sh` defaults.

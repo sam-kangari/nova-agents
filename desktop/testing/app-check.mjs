@@ -17,6 +17,15 @@ import {
 import { delimiter, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import {
+  architectChatFakes,
+  FIRST_RESULT,
+  FOLLOW_UP,
+  INITIAL_MESSAGE,
+  installLegacyEngine,
+  progressWorker,
+  SECOND_RESULT,
+} from "./continuation.ts";
 
 const desktopDir = fileURLToPath(new URL("..", import.meta.url));
 const repoDir = join(desktopDir, "..");
@@ -106,6 +115,18 @@ async function step(name, fn) {
   console.log(`ok   ${name}`);
 }
 
+const byKey = (key) => `Array.from(document.querySelectorAll("[data-key]")).find((el) => el.dataset.key === ${JSON.stringify(key)})`;
+
+function countOccurrences(text, needle) {
+  let count = 0;
+  let at = 0;
+  while ((at = text.indexOf(needle, at)) !== -1) {
+    count += 1;
+    at += needle.length;
+  }
+  return count;
+}
+
 function createTempProject(name) {
   const base = join(tmp, name);
   const project = join(base, "project");
@@ -142,7 +163,7 @@ function createTempProject(name) {
   writeFileSync(modeFile, "result");
 
   // Fake worker CLIs (codex, agy).
-  for (const cli of ["codex", "agy"]) {
+  const restoreWorker = (cli) => {
     writeScript(
       join(fakeBin, cli),
       `echo $$ >> '${pidFile}'
@@ -157,7 +178,8 @@ case "$(cat '${modeFile}')" in
     printf '## RESULT\\nStatus: done\\nSummary: fake worker completed\\n' ;;
 esac`,
     );
-  }
+  };
+  for (const cli of ["codex", "agy"]) restoreWorker(cli);
 
   // Fake interactive architect CLI (claude).
   writeScript(
@@ -186,11 +208,13 @@ done`,
 
   // Throwaway HOME whose login shell resolves PATH to our fakeBin first.
   writeFileSync(join(home, isMac ? ".zshrc" : ".bash_profile"), `export PATH="${fakeBin}:/usr/bin:/bin:/usr/sbin:/sbin"\n`);
+  const seedProjects = (paths) =>
+    writeFileSync(
+      join(data, "projects.json"),
+      JSON.stringify({ projects: paths.map((path, i) => ({ path, opened: Date.now() - i * 1000 })) }, null, 2),
+    );
   // Pre-seed recent projects so the app opens the temp project through the real Recent flow.
-  writeFileSync(
-    join(data, "projects.json"),
-    JSON.stringify({ projects: [{ path: project, opened: Date.now() }] }, null, 2),
-  );
+  seedProjects([project]);
 
   const env = {
     HOME: home,
@@ -219,14 +243,20 @@ done`,
     fakeBin,
     home,
     data,
+    pidFile,
     archLog,
     env,
     setMode: (mode) => writeFileSync(modeFile, mode),
+    restoreWorker,
+    seedProjects,
     trackedCliPids,
   };
 }
 
 async function launchTestApp(fixture) {
+  const portFile = join(fixture.data, "DevToolsActivePort");
+  // Clear any port file from an earlier run sharing the same userDataDir.
+  rmSync(portFile, { force: true });
   const stderrChunks = [];
   const child = spawn(TEST_BIN, ["--remote-debugging-port=0", `--user-data-dir=${fixture.data}`], {
     env: fixture.env,
@@ -236,7 +266,6 @@ async function launchTestApp(fixture) {
   child.stderr.on("data", (chunk) => stderrChunks.push(chunk.toString("utf8")));
   const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
 
-  const portFile = join(fixture.data, "DevToolsActivePort");
   const port = await until("DevToolsActivePort", () => {
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(`app exited early (${child.exitCode ?? child.signalCode}): ${stderrChunks.join("")}`);
@@ -310,10 +339,46 @@ async function launchTestApp(fixture) {
       timeout,
     );
 
+  const clickKey = async (key, timeout = 20000) => {
+    await until(`enabled element ${key}`, () =>
+      js(`(() => {
+        const el = ${byKey(key)};
+        return Boolean(el && !el.disabled);
+      })()`),
+      timeout,
+    );
+    await js(`${byKey(key)}.click()`);
+  };
+
+  const setField = async (key, value, timeout = 20000) => {
+    await until(`field ${key}`, () => js(`Boolean(${byKey(key)})`), timeout);
+    const updated = await js(`(() => {
+      const el = ${byKey(key)};
+      if (!el) return false;
+      const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
+      setter.call(el, ${JSON.stringify(value)});
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    })()`);
+    assert.equal(updated, true, `could not set field ${key}`);
+  };
+
   // The target is listed before the page has loaded.
   await until("the page to load", () => js(`document.readyState === "complete" && location.href === "app://nova/index.html"`));
 
-  return { child, exited, port, connect, cdp, js, waitTaskStatus, isOpen: () => ws.readyState === WebSocket.OPEN };
+  return {
+    child,
+    exited,
+    port,
+    connect,
+    cdp,
+    js,
+    waitTaskStatus,
+    clickKey,
+    setField,
+    isOpen: () => ws.readyState === WebSocket.OPEN,
+  };
 }
 
 /** Asks the app to quit, as Cmd+Q does, and clicks a button of the question. */
@@ -396,6 +461,139 @@ try {
     const stale = await app1.js(`window.nova.actions.cancel(${JSON.stringify(taskId)}, 'review')`);
     assert.equal(stale.ok, false);
     assert.match(stale.message, /is now done, so nothing was changed/);
+  });
+
+  await step("live progress, history screen, and continue task with conversation order", async () => {
+    const worker = progressWorker(join(f1.fakeBin, "codex"), f1.base, f1.pidFile);
+    try {
+      const added = await app1.js(
+        `window.nova.actions.add({ title: 'Progress and continue check', to: 'codex', body: ${JSON.stringify(INITIAL_MESSAGE)} })`,
+      );
+      assert.equal(added.ok, true, added.ok ? "" : added.message);
+      const taskId = /T-\d+/.exec(added.stdout)[0];
+
+      await until("run 1 started", () => worker.started(1));
+      await app1.waitTaskStatus(taskId, "running");
+
+      const boardProgressLabel = await until("board progress bar", () =>
+        app1.js(`(() => {
+          const bar = document.querySelector('[role="progressbar"][aria-label="Board progress"]');
+          return bar ? bar.getAttribute("aria-valuetext") : null;
+        })()`),
+      );
+      assert.match(boardProgressLabel, /running/);
+
+      const initialProgress = await until("indeterminate task progress bar", () =>
+        app1.js(`(() => {
+          const bar = document.querySelector('[role="progressbar"][aria-label=${JSON.stringify(`Progress for ${taskId}`)}]');
+          if (!bar) return null;
+          return {
+            now: bar.getAttribute("aria-valuenow"),
+            max: bar.getAttribute("aria-valuemax"),
+            text: bar.getAttribute("aria-valuetext"),
+          };
+        })()`),
+      );
+      assert.equal(initialProgress.now, null, "no percentage before a progress report");
+      assert.equal(initialProgress.max, null, "no max before a progress report");
+
+      worker.progress(1);
+      const reported = await until("reported progress step", () =>
+        app1.js(`(() => {
+          const bar = document.querySelector('[role="progressbar"][aria-label=${JSON.stringify(`Progress for ${taskId}`)}]');
+          if (!bar) return null;
+          const text = bar.getAttribute("aria-valuetext") || "";
+          if (!text.includes("Step 2 of 5: writing the checks")) return null;
+          return {
+            now: bar.getAttribute("aria-valuenow"),
+            max: bar.getAttribute("aria-valuemax"),
+            text,
+          };
+        })()`),
+      );
+      assert.equal(reported.now, "1", "step 2 of 5 means 1 of 5 parts done while running");
+      assert.equal(reported.max, "5");
+      const agentCardText = await app1.js(`${byKey("agent-codex")}?.textContent ?? ""`);
+      assert.ok(agentCardText.includes("Step 2 of 5: writing the checks"), `expected step on agent card: ${agentCardText}`);
+
+      await app1.clickKey("agent-codex");
+      await until("reported step in task panel", () =>
+        app1.js(`(() => {
+          const dialog = document.querySelector("dialog[open]");
+          return Boolean(dialog && dialog.textContent.includes("Step 2 of 5: writing the checks"));
+        })()`),
+      );
+
+      worker.finish(1);
+      await app1.waitTaskStatus(taskId, "review");
+      assert.equal(readFileSync(join(f1.project, "first-pass.txt"), "utf8"), "pass 1\n");
+
+      await app1.clickKey("act-approve");
+      await app1.waitTaskStatus(taskId, "done");
+      await app1.clickKey("close");
+      await until("task panel closed", () => app1.js(`!document.querySelector("dialog[open]")`));
+
+      await app1.clickKey("nav-history");
+      const rowText = await until("approved task on History screen", () =>
+        app1.js(`${byKey(`history-${taskId}`)}?.textContent ?? null`),
+      );
+      assert.ok(rowText.includes("Progress and continue check"), `missing title in history row: ${rowText}`);
+      assert.ok(rowText.includes(FIRST_RESULT), `missing summary in history row: ${rowText}`);
+
+      await app1.setField("search", "original files");
+      await until("History search filters rows", () =>
+        app1.js(`Boolean(${byKey(`history-${taskId}`)}) && !${byKey("history-T-0001")}`),
+      );
+      await app1.setField("search", "");
+      await until("History search cleared", () => app1.js(`Boolean(${byKey("history-T-0001")})`));
+
+      await app1.clickKey(`history-continue-${taskId}`);
+      await until("Conversation tab open with message box", () =>
+        app1.js(`Boolean(${byKey("tab-history")}?.getAttribute("aria-selected") === "true" && ${byKey("next-note")})`),
+      );
+      await app1.setField("next-note", FOLLOW_UP);
+      await app1.clickKey("next-send");
+
+      await until("run 2 started", () => worker.started(2));
+      const prompt2 = worker.prompt(2);
+      assert.ok(prompt2.includes("# THIS TASK CONTINUES"), "run 2 prompt must have continuation heading");
+      assert.ok(prompt2.includes(FIRST_RESULT), "run 2 prompt must include first result");
+      assert.ok(prompt2.includes(FOLLOW_UP), "run 2 prompt must include follow-up message");
+      assert.ok(prompt2.includes(INITIAL_MESSAGE), "run 2 prompt must include original brief");
+      assert.ok(
+        prompt2.indexOf(FIRST_RESULT) < prompt2.indexOf(FOLLOW_UP),
+        "first result must come before the follow-up message in run 2 prompt",
+      );
+
+      worker.progress(2);
+      worker.finish(2);
+      await app1.waitTaskStatus(taskId, "review");
+      assert.equal(readFileSync(join(f1.project, "first-pass.txt"), "utf8"), "pass 1\npass 2\n");
+
+      const turns = await until("Conversation shows both runs and messages", async () => {
+        const items = await app1.js(`Array.from(document.querySelectorAll('ol[aria-label="Conversation"] > li'))
+          .map((li) => li.textContent.replace(/\\s+/g, " ").trim())`);
+        return items.some((t) => t.includes(SECOND_RESULT)) ? items : null;
+      });
+      const whole = turns.join("\n");
+      for (const expected of [INITIAL_MESSAGE, FIRST_RESULT, FOLLOW_UP, SECOND_RESULT, "Run 1", "Run 2"]) {
+        assert.equal(countOccurrences(whole, expected), 1, `expected "${expected}" once in Conversation:\n${whole}`);
+      }
+      const briefIdx = turns.findIndex((t) => t.includes(INITIAL_MESSAGE));
+      const run1Idx = turns.findIndex((t) => t.includes("Run 1") && t.includes(FIRST_RESULT));
+      const followIdx = turns.findIndex((t) => t.includes(FOLLOW_UP));
+      const run2Idx = turns.findIndex((t) => t.includes("Run 2") && t.includes(SECOND_RESULT));
+      assert.ok(
+        briefIdx >= 0 && briefIdx < run1Idx && run1Idx < followIdx && followIdx < run2Idx,
+        `wrong Conversation order (${[briefIdx, run1Idx, followIdx, run2Idx].join(", ")}):\n${whole}`,
+      );
+
+      await app1.clickKey("close");
+      await until("task panel closed after continuation", () => app1.js(`!document.querySelector("dialog[open]")`));
+      await app1.clickKey("nav-team");
+    } finally {
+      f1.restoreWorker("codex");
+    }
   });
 
   await step("architect terminal in/out, goal paste, and resize", async () => {
@@ -589,6 +787,201 @@ try {
     await until("no app3 processes left", () => survivors(procs).length === 0, 10000);
     await until("no fake CLI processes left", () => f3.trackedCliPids().every((pid) => !alive(pid)), 10000);
   });
+
+  // --- Fourth run: saved architect chats across restarts, missing chats, and legacy engine fallback ---
+  const f4 = createTempProject("run4");
+  const fLegacy = createTempProject("legacy");
+  installLegacyEngine(fLegacy.engineHome);
+  f4.seedProjects([f4.project, fLegacy.project]);
+  const archFakes = architectChatFakes(f4.fakeBin, f4.base, f4.pidFile, f4.archLog);
+
+  let savedChatId = "";
+  const app4a = await launchTestApp(f4);
+  try {
+    await step("start architect chat, save metadata, and quit cleanly", async () => {
+      assert.equal((await app4a.js(`window.nova.projects.open(${JSON.stringify(f4.project)})`)).ok, true);
+      await until("f4 initial board snapshot", async () => Boolean((await app4a.js("window.nova.board.current()"))?.snapshot));
+      await until("goal send ready", () => app4a.js(`Boolean(${byKey("goal-send")} && !${byKey("goal-send")}.disabled)`));
+
+      await app4a.setField("goal", "Plan the release");
+      await app4a.clickKey("goal-send");
+
+      await until("architect started for new chat", async () => {
+        const state = await app4a.js("window.nova.architect.state()");
+        const h = await app4a.js("window.nova.architect.history()");
+        return state?.status === "running" && h.includes("ARCH_READY");
+      });
+
+      const saved = await until("saved chat in snapshot", async () => {
+        const board = await app4a.js("window.nova.board.current()");
+        return board?.snapshot?.architect?.chats?.find((c) => c.title === "Plan the release") ?? null;
+      });
+      savedChatId = saved.id;
+      assert.equal(saved.provider, "claude");
+
+      const startCall = archFakes.calls().at(-1);
+      assert.ok(startCall && startCall.cli === "claude", "expected claude architect start");
+      assert.equal(startCall.argv[startCall.argv.indexOf("--session-id") + 1], savedChatId);
+
+      await app4a.clickKey("nav-history");
+      await app4a.clickKey("history-show-chats");
+      await until("saved chat row in History", () => app4a.js(`Boolean(${byKey(`chat-continue-${savedChatId}`)})`));
+    });
+  } finally {
+    const procs4a = processTree(app4a.child.pid);
+    app4a.child.kill("SIGTERM");
+    await until("app4a exit on SIGTERM", () => app4a.child.exitCode !== null || app4a.child.signalCode !== null);
+    await until("no app4a processes left", () => survivors(procs4a).length === 0, 10000);
+    await until("no f4 CLI processes left after quit", () => f4.trackedCliPids().every((pid) => !alive(pid)), 10000);
+  }
+
+  const app4b = await launchTestApp(f4);
+  try {
+    await step("reopen app, Continue last chat passes same id, and gone chats start nothing by themselves", async () => {
+      await app4b.clickKey(`recent-${f4.project}`);
+      await until("f4 reopened", async () => (await app4b.js("window.nova.projects.current()"))?.path === f4.project);
+      await until("Continue last chat button ready", () =>
+        app4b.js(`(() => {
+          const btn = ${byKey("arch-start")};
+          return Boolean(btn && !btn.disabled && btn.textContent.trim() === "Continue last chat");
+        })()`),
+      );
+
+      const callsBeforeResume = archFakes.calls().length;
+      await app4b.clickKey("arch-start");
+      await until("resumed chat running with same id", async () => {
+        const state = await app4b.js("window.nova.architect.state()");
+        const h = await app4b.js("window.nova.architect.history()");
+        return state?.status === "running" && state.chat === savedChatId && h.includes(`ARCH_RESUMED:${savedChatId}`);
+      });
+      const resumeCall = archFakes.calls().at(-1);
+      assert.equal(archFakes.calls().length, callsBeforeResume + 1);
+      assert.equal(resumeCall.cli, "claude");
+      assert.equal(resumeCall.argv[resumeCall.argv.indexOf("--resume") + 1], savedChatId);
+      assert.equal(resumeCall.argv.includes("--session-id"), false, "resume must not start a new session id");
+      assert.equal(resumeCall.argv.includes("--last"), false, "resume must never pass --last");
+      assert.equal(resumeCall.argv.includes("--continue"), false, "resume must never pass --continue");
+
+      await app4b.js("window.nova.architect.stop()");
+      await until("architect stopped", async () => (await app4b.js("window.nova.architect.state()"))?.status === "off");
+
+      // A saved chat whose CLI exits with an error shows the message and starts nothing by itself.
+      archFakes.markGone(savedChatId);
+      const callsBeforeGone = archFakes.calls().length;
+      await until("Continue last chat ready for gone check", () =>
+        app4b.js(`(() => {
+          const btn = ${byKey("arch-start")};
+          return Boolean(btn && !btn.disabled && btn.textContent.trim() === "Continue last chat");
+        })()`),
+      );
+      await app4b.clickKey("arch-start");
+      await until("gone claude chat ends with reopenFailed", async () => {
+        if (archFakes.calls().length !== callsBeforeGone + 1) return false;
+        const state = await app4b.js("window.nova.architect.state()");
+        return state?.status === "ended" && state.reopenFailed === true;
+      });
+      const goneStatus = await until("gone chat message shown", () =>
+        app4b.js(`Array.from(document.querySelectorAll('[role="status"]'))
+          .map((el) => el.textContent.replace(/\\s+/g, " ").trim())
+          .find((text) => text.includes("This chat could not be reopened.")) || null`),
+      );
+      assert.match(goneStatus, /The command line may have deleted it/);
+      assert.equal(
+        await app4b.js(`${byKey("arch-start")}?.textContent?.trim()`),
+        "New chat",
+        "must offer New chat instead of retrying the gone chat",
+      );
+      assert.equal(archFakes.calls().length, callsBeforeGone + 1, "must not start a new chat by itself");
+
+      // A CLI that only warns conversation not found and tries to stay open is stopped right away.
+      execFileSync(
+        join(f4.engineHome, "bin", "orch"),
+        ["architect-chat", "save", "--provider=gemini", "--id=gone-gemini-chat", "--title=Old gemini chat"],
+        { env: { ...f4.env, ORCH_HOME: f4.engineHome } },
+      );
+      archFakes.markGone("gone-gemini-chat");
+      await until("gemini chat in snapshot", async () => {
+        const board = await app4b.js("window.nova.board.current()");
+        return board?.snapshot?.architect?.chats?.some((c) => c.id === "gone-gemini-chat");
+      });
+
+      const callsBeforeWarn = archFakes.calls().length;
+      await app4b.clickKey("nav-history");
+      await app4b.clickKey("history-show-chats");
+      await app4b.clickKey("chat-continue-gone-gemini-chat");
+      await until("warn-only gone chat stopped immediately", async () => {
+        if (archFakes.calls().length !== callsBeforeWarn + 1) return false;
+        const state = await app4b.js("window.nova.architect.state()");
+        return state?.status === "ended" && state.reopenFailed === true;
+      });
+      await until("warn-only gone chat message shown", () =>
+        app4b.js(`Array.from(document.querySelectorAll('[role="status"]'))
+          .some((el) => el.textContent.includes("This chat could not be reopened."))`),
+      );
+      await until("no f4 CLI processes left after warn-only stop", () => f4.trackedCliPids().every((pid) => !alive(pid)), 10000);
+      assert.equal(archFakes.calls().length, callsBeforeWarn + 1, "warn-only CLI must not be left running or restarted");
+
+      // Removing a chat from the list keeps future attempts from spawning a CLI.
+      await app4b.clickKey("nav-history");
+      await app4b.clickKey("history-show-chats");
+      await app4b.clickKey("chat-remove-gone-gemini-chat");
+      await until("removed chat gone from snapshot", async () => {
+        const board = await app4b.js("window.nova.board.current()");
+        return !board?.snapshot?.architect?.chats?.some((c) => c.id === "gone-gemini-chat");
+      });
+      const callsBeforeRemoved = archFakes.calls().length;
+      const refused = await app4b.js(`window.nova.architect.start({ cols: 80, rows: 24 }, undefined, "gone-gemini-chat")`);
+      assert.equal(refused.status, "failed");
+      assert.equal(refused.reopenFailed, true);
+      assert.equal(archFakes.calls().length, callsBeforeRemoved, "unknown chat id must not spawn a CLI");
+    });
+
+    await step("legacy engine without continue falls back to reject and hides saved chats", async () => {
+      assert.equal((await app4b.js("window.nova.projects.close()")).ok, true);
+      assert.equal((await app4b.js(`window.nova.projects.open(${JSON.stringify(fLegacy.project)})`)).ok, true);
+      const legacySnap = await until("legacy board snapshot", async () => (await app4b.js("window.nova.board.current()"))?.snapshot ?? null);
+      assert.equal("chats" in legacySnap.architect, false, "legacy engine snapshot must not expose architect.chats");
+      await until("Start architect on legacy engine", () =>
+        app4b.js(`(() => {
+          const btn = ${byKey("arch-start")};
+          return Boolean(btn && btn.textContent.trim() === "Start architect");
+        })()`),
+      );
+
+      const legacyAdd = await app4b.js(
+        `window.nova.actions.add({ title: 'Legacy fallback task', to: 'codex', body: ${JSON.stringify(INITIAL_MESSAGE)} })`,
+      );
+      assert.equal(legacyAdd.ok, true, legacyAdd.ok ? "" : legacyAdd.message);
+      const legacyId = /T-\d+/.exec(legacyAdd.stdout)[0];
+      assert.equal((await app4b.js(`window.nova.actions.approve(${JSON.stringify(legacyId)}, 'queued')`)).ok, true);
+      await app4b.waitTaskStatus(legacyId, "done");
+
+      await app4b.clickKey("nav-history");
+      await until("legacy task on History screen", () => app4b.js(`Boolean(${byKey(`history-${legacyId}`)})`));
+      assert.equal(await app4b.js(`Boolean(${byKey("history-show-chats")})`), false, "legacy engine must hide Architect chats toggle");
+
+      await app4b.clickKey(`history-continue-${legacyId}`);
+      await until("legacy Conversation composer open", () => app4b.js(`Boolean(${byKey("next-note")})`));
+      await app4b.setField("next-note", FOLLOW_UP);
+      await app4b.clickKey("next-send");
+      const continuedTask = await app4b.waitTaskStatus(legacyId, "queued");
+      assert.equal(continuedTask.notes.at(-1)?.text, `CHANGES REQUESTED: ${FOLLOW_UP}`);
+      const legacyTurns = await until("legacy Conversation shows follow-up", async () => {
+        const items = await app4b.js(`Array.from(document.querySelectorAll('ol[aria-label="Conversation"] > li'))
+          .map((li) => li.textContent.replace(/\\s+/g, " ").trim())`);
+        return items.some((t) => t.includes(FOLLOW_UP)) ? items : null;
+      });
+      const legacyWhole = legacyTurns.join("\n");
+      assert.equal(countOccurrences(legacyWhole, INITIAL_MESSAGE), 1);
+      assert.equal(countOccurrences(legacyWhole, FOLLOW_UP), 1);
+    });
+  } finally {
+    const procs4b = processTree(app4b.child.pid);
+    app4b.child.kill("SIGTERM");
+    await until("app4b exit on SIGTERM", () => app4b.child.exitCode !== null || app4b.child.signalCode !== null);
+    await until("no app4b processes left", () => survivors(procs4b).length === 0, 10000);
+    await until("no f4 CLI processes left", () => f4.trackedCliPids().every((pid) => !alive(pid)), 10000);
+  }
 
   // --- Release build checks ---
   await step("release build refuses --remote-debugging-port", async () => {

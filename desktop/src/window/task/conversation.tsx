@@ -5,6 +5,7 @@ import type { FormEvent, ReactNode, RefObject } from "react";
 import type { Effort, Retry, Status, Task } from "../../shared/types.ts";
 import { useNow } from "../components/hooks.ts";
 import { Icon, Who } from "../components/icons.tsx";
+import type { IconMotion, IconName } from "../components/icons.tsx";
 import { useOverlays } from "../components/overlays.tsx";
 import { OFFLINE_MESSAGE, runTaskAction, useTaskLock, useTaskLocked } from "../components/task-lock.ts";
 import { useDraft, useShell } from "../context.ts";
@@ -78,23 +79,29 @@ function Bubble({ from, tag, ts, children }: { from: string; tag?: ReactNode; ts
   );
 }
 
-const TONES: Record<MessageLabel, string> = {
-  "Sent back": "turn-tone", "Follow up": "accent-tone", Blocked: "bad-tone", Approved: "ok-tone", Note: "", Message: "",
+const LABELS: Record<MessageLabel, [tone: string, icon: IconName]> = {
+  "Sent back": ["turn-tone", "sentback"], "Follow up": ["accent-tone", "followup"], Blocked: ["bad-tone", "blocked"],
+  Approved: ["ok-tone", "approved"], Note: ["", "note"], Message: ["", "message"],
 };
+
+/** What kind of entry this is: always an icon and a word. */
+function Tag({ tone = "", icon, motion, children }: { tone?: string; icon: IconName; motion?: IconMotion; children: string }) {
+  return <span className={`tag ${tone}`}><Icon name={icon} size={13} motion={motion} />{children}</span>;
+}
 
 function Turn({ entry }: { entry: Entry }) {
   if (entry.kind === "brief") return <Brief from={entry.from} ts={entry.ts} text={entry.text} />;
   if (entry.kind === "run") return <Run run={entry} />;
   if (entry.kind === "result") {
     return (
-      <Bubble from={entry.from} tag={<span className="tag">Result</span>} ts={entry.ts}>
+      <Bubble from={entry.from} tag={<Tag icon="result">Result</Tag>} ts={entry.ts}>
         <Handed text={entry.text} />
       </Bubble>
     );
   }
   if (entry.kind === "message") {
     return (
-      <Bubble from={entry.from} tag={<span className={`tag ${TONES[entry.label]}`}>{entry.label}</span>} ts={entry.ts}>
+      <Bubble from={entry.from} tag={<Tag tone={LABELS[entry.label][0]} icon={LABELS[entry.label][1]}>{entry.label}</Tag>} ts={entry.ts}>
         <p className="wrap pre">{entry.text}</p>
       </Bubble>
     );
@@ -110,7 +117,7 @@ function Brief({ from, ts, text }: { from: string; ts: number; text: string }) {
   const [all, setAll] = useState(false);
   const long = text.length > 220 || text.split("\n").length > 4;
   return (
-    <Bubble from={from} tag={<span className="tag">Brief</span>} ts={ts}>
+    <Bubble from={from} tag={<Tag icon="brief">Brief</Tag>} ts={ts}>
       {text
         ? <p id="brief-text" className={`wrap pre${long && !all ? " clamp4" : ""}`}>{text}</p>
         : <p className="muted">No description.</p>}
@@ -122,19 +129,22 @@ function Brief({ from, ts, text }: { from: string; ts: number; text: string }) {
   );
 }
 
-const OUTCOMES: Record<string, [string, string]> = {
-  review: ["Sent for review", "turn-tone"],
-  done: ["Finished", "ok-tone"],
-  failed: ["Failed", "bad-tone"],
-  blocked: ["Blocked", "bad-tone"],
-  cancelled: ["Stopped", ""],
-  requeued: ["Put back in the queue", ""],
+const OUTCOMES: Record<string, [string, string, IconName]> = {
+  review: ["Sent for review", "turn-tone", "review"],
+  done: ["Finished", "ok-tone", "done"],
+  failed: ["Failed", "bad-tone", "failed"],
+  blocked: ["Blocked", "bad-tone", "blocked"],
+  cancelled: ["Stopped", "", "stop"],
+  requeued: ["Put back in the queue", "", "retry"],
 };
 
 function Run({ run }: { run: RunEntry }) {
-  const [outcome, tone] = run.live ? ["Working now", "run-tone"] : OUTCOMES[run.outcome ?? ""] ?? ["No outcome recorded", ""];
+  const { stale } = useShell();
+  const [outcome, tone, icon]: [string, string, IconName] = run.live ? ["Working now", "run-tone", "running"]
+    : OUTCOMES[run.outcome ?? ""] ?? ["No outcome recorded", "", "info"];
+  const tag = <Tag tone={tone} icon={icon} motion={run.live && !stale ? "loop" : undefined}>{outcome}</Tag>;
   return (
-    <Bubble from={run.agent} tag={<span className={`tag ${tone}`}>{outcome}</span>} ts={run.finished ?? run.started}>
+    <Bubble from={run.agent} tag={tag} ts={run.finished ?? run.started}>
       <p className="turn-facts">
         <span>Run {run.number}</span>
         <span className="wrap">{run.model ?? "Default model"}{run.effort && `, ${run.effort} effort`}</span>
@@ -234,7 +244,7 @@ function Composer({ task }: { task: Task }) {
       return;
     }
     clear();
-    toast(`Continued ${task.id}. It is in the queue again.`);
+    toast(`Continued ${task.id}. It is in the queue again.`, { icon: "continue" });
   }
 
   const command = document.documentElement.dataset.platform === "darwin" ? "Command" : "Ctrl";
@@ -272,10 +282,10 @@ function Composer({ task }: { task: Task }) {
         </label>
         <span className="grow" />
         <button type="submit" className="btn primary" data-key="next-send" disabled={!draft.note.trim() || off}>
-          <Icon name="send" size={14} />Continue task
+          <Icon name="continue" size={14} />Continue task
         </button>
       </div>
-      {will && <p id="next-will" className="composer-will"><Icon name="failed" size={14} /><span>{will}</span></p>}
+      {will && <p id="next-will" className="composer-will"><Icon name="warning" size={14} /><span>{will}</span></p>}
       <p id="next-hint" className="hint">
         The task goes back to the queue with your message. Files stay as they are. {command} and Return sends it.
       </p>

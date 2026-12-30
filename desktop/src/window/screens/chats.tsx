@@ -48,11 +48,11 @@ export function ChatList({ chats }: { chats: ArchitectChat[] }) {
   if (!chats.length) {
     return (
       <div className="blank">
-        <Icon name="terminal" size={44} />
+        <Icon name="chat" size={44} />
         <h2>No saved chats yet</h2>
         <p className="muted">Chats with the architect appear here. One started without a goal is saved once the architect first reads the board.</p>
         <button type="button" className="btn primary" data-key="history-go-team" onClick={() => go("team")}>
-          Open Team
+          <Icon name="team" size={14} />Open Team
         </button>
       </div>
     );
@@ -61,10 +61,10 @@ export function ChatList({ chats }: { chats: ArchitectChat[] }) {
   return (
     <div className="history-page">
       <section className="history-day" aria-label="Architect chats">
-        <p className="note-line" id="chats-hint">
-          Removing a chat only takes it off this list. It stays in the command line&rsquo;s own history.
+        <p className="note-line with-icon" id="chats-hint">
+          <Icon name="info" size={13} />Removing a chat only takes it off this list. It stays in the command line&rsquo;s own history.
         </p>
-        {elsewhere && <p className="note-line">The architect is open in your terminal. Close it there to continue a chat here.</p>}
+        {elsewhere && <p className="note-line with-icon"><Icon name="terminal" size={13} />The architect is open in your terminal. Close it there to continue a chat here.</p>}
         <ul className="history-list">
           {chats.map((chat, at) => {
             const title = chatTitle(chat);
@@ -85,12 +85,12 @@ export function ChatList({ chats }: { chats: ArchitectChat[] }) {
                 <button type="button" className="btn small history-continue" data-key={`chat-continue-${chat.id}`}
                   aria-label={`${open ? "Open" : "Continue"} ${title}`} aria-describedby={about}
                   disabled={!state || elsewhere} onClick={() => resume(chat)}>
-                  <Icon name={open ? "terminal" : "send"} size={13} />{open ? "Open" : "Continue"}
+                  <Icon name={open ? "open" : "continue"} size={13} />{open ? "Open" : "Continue"}
                 </button>
                 <button type="button" className="btn small quiet history-continue" data-key={`chat-remove-${chat.id}`}
                   aria-label={`Remove from list: ${title}`} aria-describedby={`${about} chats-hint`}
                   disabled={!canWrite} onClick={() => void forget(chat, at)}>
-                  Remove from list
+                  <Icon name="close" size={13} />Remove from list
                 </button>
               </li>
             );

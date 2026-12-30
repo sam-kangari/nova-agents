@@ -1,0 +1,9 @@
+/* The preview's sheet of icons. Not part of the app. */
+.sheet-page { height: 100%; overflow: auto; padding: var(--s4) var(--s5); display: grid; gap: var(--s5); align-content: start; }
+.sheet-page section { display: grid; gap: var(--s3); }
+.plays { display: flex; flex-wrap: wrap; gap: var(--s3); }
+.play { display: grid; justify-items: center; gap: var(--s2); min-width: 130px; }
+.play-stage { height: 60px; display: grid; place-items: center; }
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: var(--s2); }
+.icon-cell { display: grid; justify-items: start; gap: var(--s1); width: 100%; height: 100%; padding: var(--s2) var(--s3); white-space: normal; text-align: left; }
+.sizes { display: flex; align-items: center; gap: var(--s3); min-height: 44px; }
