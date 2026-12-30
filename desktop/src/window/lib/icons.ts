@@ -137,6 +137,7 @@ export const ICON_PARTS = {
   ],
   terminal: [part("frame", "M3 4.5h18v15H3z"), part("prompt", "M7 9l3 3-3 3"), part("cursor", "M12.5 15H17")],
   elsewhere: [part("box", "M10 5.5H4.5v14h14V14"), part("out", "M14 4h6v6M20 4l-8.5 8.5")],
+  phone: [part("body", "M7 3h10v18H7z"), part("home", "M11 17.5h2")],
   chat: [part("bubble", BUBBLE), part("lines", "M8 9h8M8 12h5")],
   newchat: [part("bubble", BUBBLE), part("cross", "M12 7.5v6M9 10.5h6")],
 
@@ -176,6 +177,13 @@ export const ICON_PARTS = {
   ],
   moon: [part("crescent", "M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z")],
   auto: [part("ring", circle(12, 12, 8.5)), part("half", "M12 3.5a8.5 8.5 0 0 1 0 17z", { solid: true })],
+  insights: [
+    part("axis", "M3.5 19.5h17"),
+    part("bar1", "M6.5 19.5v-5", { width: 2.4 }),
+    part("bar2", "M12 19.5v-10", { width: 2.4 }),
+    part("bar3", "M17.5 19.5v-7.5", { width: 2.4 }),
+    drawn("line", "M5.5 10.5L12 5.5l6.5 3"),
+  ],
 } satisfies Record<string, IconPart[]>;
 
 export type IconName = keyof typeof ICON_PARTS;

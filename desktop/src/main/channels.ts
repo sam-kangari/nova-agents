@@ -37,6 +37,7 @@ export const CH = {
   architectStop: "nova:architect:stop",
   architectForgetChat: "nova:architect:forgetChat",
   architectSendGoal: "nova:architect:sendGoal",
+  architectOpenPhone: "nova:architect:openPhone",
   architectHistory: "nova:architect:history",
   architectWrite: "nova:architect:write",
   architectResize: "nova:architect:resize",
@@ -64,6 +65,7 @@ export const CH = {
   // Tools
   toolsDiscover: "nova:tools:discover",
   toolsLocalModels: "nova:tools:localModels",
+  toolsMatchLocal: "nova:tools:matchLocal",
 
   // App
   appCopy: "nova:app:copy",

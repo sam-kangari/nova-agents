@@ -67,6 +67,7 @@ const bridge: Bridge = {
     stop: () => ipcRenderer.invoke(CH.architectStop),
     forgetChat: (id) => ipcRenderer.invoke(CH.architectForgetChat, id),
     sendGoal: (text) => ipcRenderer.invoke(CH.architectSendGoal, text),
+    openPhone: () => ipcRenderer.invoke(CH.architectOpenPhone),
     history: () => ipcRenderer.invoke(CH.architectHistory),
     write: (data) => ipcRenderer.send(CH.architectWrite, data),
     resize: (cols, rows) => ipcRenderer.send(CH.architectResize, cols, rows),
@@ -94,6 +95,7 @@ const bridge: Bridge = {
   tools: {
     discover: () => ipcRenderer.invoke(CH.toolsDiscover),
     localModels: () => ipcRenderer.invoke(CH.toolsLocalModels),
+    matchLocal: () => ipcRenderer.invoke(CH.toolsMatchLocal),
   },
   app: {
     copy: (text) => ipcRenderer.invoke(CH.appCopy, text),

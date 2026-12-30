@@ -190,3 +190,19 @@ test("refusing a chat leaves a running CLI alone", () => {
   assert.equal(session.refuseChat("Gone.").status, "failed");
   assert.equal(session.state.status, "running");
 });
+
+test("the phone command goes only to a running Claude architect", async () => {
+  const { pty, session } = started();
+  const size = { cols: 80, rows: 24 };
+  for (const provider of ["codex", "gemini"] as const) {
+    session.start(size, undefined, { id: "abc", provider });
+    assert.equal((await session.openPhone()).ok, false);
+  }
+  session.stop();
+  assert.equal((await session.openPhone()).ok, false);
+  assert.deepEqual(pty.written, []);
+
+  session.start(size);
+  assert.equal((await session.openPhone()).ok, true);
+  assert.deepEqual(pty.written, ["\x1b[200~/remote-control\x1b[201~", "\r"]);
+});

@@ -11,17 +11,35 @@ import { useCalls, useDraft, useShell } from "../context.ts";
 import { isClaudeWorker, MAX_AGENTS, modelsFor, newAgentProblems, OFF_IN_APP } from "../lib/agents.ts";
 import { plainError } from "../lib/errors.ts";
 import { capital } from "../lib/format.ts";
+import { LocalMatchPanel } from "./local-match.tsx";
 
 const LEVELS: Effort[] = ["low", "medium", "high"];
 const RUNTIMES: Record<NewAgent["type"], string> = { ollama: "Ollama", lmstudio: "LM Studio" };
 
 export function AgentsScreen() {
   const shell = useShell();
-  const { snapshot, bridge, canWrite } = shell;
+  const { snapshot, bridge, canWrite, drafts } = shell;
   const actions = useActions();
   const [local, setLocal] = useState<string[]>([]);
   const [adding, setAdding] = useDraft("agent form open", () => false);
+  const [finding, setFinding] = useDraft("model finder open", () => false);
   const full = snapshot.agents.length >= MAX_AGENTS;
+
+  // The form and the finder take turns at the top of the page.
+  const showForm = (open: boolean) => {
+    setAdding(open);
+    if (open) setFinding(false);
+  };
+  const showFinder = (open: boolean) => {
+    setFinding(open);
+    if (open) setAdding(false);
+    else focusSoon("find-model");
+  };
+  const use = (model: string) => {
+    const draft = drafts.get("agent") as { id: string } | undefined;
+    drafts.set("agent", { id: draft?.id ?? "", type: "ollama", model, tried: false });
+    showForm(true);
+  };
 
   // Asked again each time the screen or the form opens: models get installed.
   useEffect(() => {
@@ -35,15 +53,21 @@ export function AgentsScreen() {
           <h1>Agents and models</h1>
           <p className="muted">Turn agents on or off, and pick the model for each effort level.</p>
         </div>
-        <span className="grow" />
-        {full && <span className="hint">8 agents is the most.</span>}
-        <button type="button" className={`btn${adding ? "" : " primary"}`} data-key="add-local" aria-expanded={adding} disabled={!canWrite || full}
-          onClick={() => setAdding(!adding)}>
-          <Icon name="plus" size={14} />Add local model
-        </button>
+        <div className="agents-actions">
+          {full && <span className="hint">8 agents is the most.</span>}
+          <button type="button" className="btn" data-key="find-model" aria-expanded={finding}
+            onClick={() => showFinder(!finding)}>
+            <Icon name="search" size={14} />Find a model for this computer
+          </button>
+          <button type="button" className={`btn${adding || finding ? "" : " primary"}`} data-key="add-local" aria-expanded={adding} disabled={!canWrite || full}
+            onClick={() => showForm(!adding)}>
+            <Icon name="plus" size={14} />Add local model
+          </button>
+        </div>
       </div>
       <div className="agents-page">
-        {adding && !full && <AddAgent local={local} onDone={() => setAdding(false)} />}
+        {finding && <LocalMatchPanel onUse={use} onClose={() => showFinder(false)} />}
+        {adding && !full && <AddAgent local={local} onDone={() => setAdding(false)} onFind={() => showFinder(true)} />}
         <div className="agent-row arch-row">
           <div className="agent-row-head">
             <span className="arch-mark"><Icon name="architect" size={18} /></span>
@@ -160,7 +184,7 @@ function AgentRow({ agent, local }: { agent: Agent; local: string[] }) {
   );
 }
 
-function AddAgent({ local, onDone }: { local: string[]; onDone: () => void }) {
+function AddAgent({ local, onDone, onFind }: { local: string[]; onDone: () => void; onFind: () => void }) {
   const shell = useShell();
   const { snapshot, canWrite } = shell;
   const { toast } = useOverlays();
@@ -212,6 +236,9 @@ function AddAgent({ local, onDone }: { local: string[]; onDone: () => void }) {
       <div>
         <h2 id="add-title">Add a local model</h2>
         <p className="hint">It runs on this computer and becomes one more agent on the team.</p>
+        <button type="button" className="link find-link" data-key="find-link" onClick={onFind}>
+          Not sure which? Find a model for this computer
+        </button>
       </div>
       <div className="models">
         <div className="field">

@@ -18,6 +18,7 @@ import "./icons.css";
 /** Every icon needs its meaning here, or the type check fails. */
 const MEANINGS: Record<IconName, string> = {
   team: "Team screen", board: "Board screen", history: "History screen", agents: "Agents screen",
+  insights: "Insights screen",
   queued: "Queued", running: "Running", review: "Review", blocked: "Blocked", failed: "Failed", done: "Done",
   cancelled: "Cancelled, cancel task", help: "Needs help", lock: "Waits for another task",
   approved: "Approve, approved", sentback: "Send back, sent back", continue: "Continue a task or chat",
@@ -28,7 +29,7 @@ const MEANINGS: Record<IconName, string> = {
   check: "Selected, all right", arrow: "Go there", keyboard: "Keyboard shortcuts",
   power: "Start or stop the team", live: "Team is on", starting: "Team is starting", stopping: "Team is stopping",
   off: "Team or agent is off", free: "Agent is free", offline: "No connection", architect: "Architect",
-  terminal: "Command line", elsewhere: "Runs elsewhere", chat: "Chat, conversation", newchat: "New chat",
+  terminal: "Command line", elsewhere: "Runs elsewhere", phone: "Continue on phone", chat: "Chat, conversation", newchat: "New chat",
   brief: "Brief", result: "Result", log: "Log", changes: "Changes", tasks: "Tasks", note: "Note", message: "Message",
   info: "Hint", warning: "Warning", missing: "Not found", priority: "High priority",
   "effort-low": "Low effort", "effort-medium": "Medium effort", "effort-high": "High effort",

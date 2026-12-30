@@ -1,5 +1,5 @@
 // The preview page: the same window with a made-up board.
-//   ?screen=team|board|history|agents|task|new|welcome|icons
+//   ?screen=team|board|history|agents|insights|task|new|welcome|icons
 //   &state=normal|empty|lost|busy|quit|welcome
 //   &theme=light|dark
 // Also &task=T-0012&tab=changes and &arch=off|running|ended|failed.
@@ -17,10 +17,10 @@ const query = new URLSearchParams(location.search);
 const pick = <T extends string>(name: string, allowed: readonly T[]): T | undefined =>
   allowed.find((value) => value === query.get(name));
 
-const screen = pick("screen", ["team", "board", "history", "agents", "task", "new", "welcome"]);
+const screen = pick("screen", ["team", "board", "history", "agents", "insights", "task", "new", "welcome"]);
 const state: FakeState = pick("state", ["normal", "empty", "lost", "busy", "quit", "welcome"]) ?? "normal";
 const start: Start = {
-  screen: screen === "board" || screen === "history" || screen === "agents" ? screen : "team",
+  screen: screen === "board" || screen === "history" || screen === "agents" || screen === "insights" ? screen : "team",
   theme: pick("theme", ["light", "dark"]),
   newTask: screen === "new",
   task: screen === "task" ? query.get("task") ?? "T-0011" : undefined,

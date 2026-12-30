@@ -16,6 +16,7 @@ const NAV: { id: Screen; label: string; icon: IconName; key: string }[] = [
   { id: "board", label: "Board", icon: "board", key: "2" },
   { id: "history", label: "History", icon: "history", key: "3" },
   { id: "agents", label: "Agents", icon: "agents", key: "4" },
+  { id: "insights", label: "Insights", icon: "insights", key: "5" },
 ];
 const THEMES: Theme[] = ["system", "light", "dark"];
 const THEME_NAMES: Record<Theme, string> = { system: "Auto", light: "Light", dark: "Dark" };

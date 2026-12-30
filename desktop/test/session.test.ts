@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Session } from "../src/main/session.ts";
+import { Session, type SessionTools } from "../src/main/session.ts";
 import type { ArchitectNudge, OpenProject } from "../src/shared/types.ts";
 import { fakePty } from "../testing/fake-pty.ts";
 import { waitFor, workspace } from "../testing/workspace.ts";
 
-function open(t: Parameters<typeof workspace>[0]) {
+function open(t: Parameters<typeof workspace>[0], tools: SessionTools = {}) {
   const ws = workspace(t);
   process.env.HOME = ws.env.HOME;
   const pty = fakePty();
@@ -31,12 +31,41 @@ function open(t: Parameters<typeof workspace>[0]) {
       onNudges: (list) => nudges.push(list),
       onProjectOpen: (project) => opened.push(project),
     },
-    { discover: async () => ({ path: ws.env.PATH!, fromShell: true, clis: {} }), spawnPty },
+    { discover: async () => ({ path: ws.env.PATH!, fromShell: true, clis: {} }), spawnPty, ...tools },
   );
   session.allowFolder(ws.project);
   ws.defer(() => session.stopAll());
   return { ws, session, pty, opened, nudges, envs };
 }
+
+test("matchLocal rechecks Ollama and shares installed tags with localModels", async (t) => {
+  let ollama: string | null = null;
+  let code = 1;
+  let stdout = "NAME   ID   SIZE   MODIFIED\r\n";
+  const { session } = open(t, {
+    discover: async () => ({ path: "/bin", fromShell: true, clis: { ollama } }),
+    readMachine: async () => ({ chip: "CPU", arch: "x64", memoryGb: 16, gpu: null, freeDiskGb: 0 }),
+    run: async (file, args, options) => {
+      assert.equal(file, "/bin/ollama");
+      assert.deepEqual(args, ["list"]);
+      assert.equal(options.timeoutMs, 3000);
+      return { code, stdout, stderr: "", problem: null };
+    },
+  });
+  assert.equal((await session.matchLocal()).ollama, "missing");
+  assert.deepEqual(await session.localModels(), []);
+  ollama = "/bin/ollama";
+  assert.equal((await session.matchLocal()).ollama, "off");
+  assert.deepEqual(await session.localModels(), []);
+  code = 0;
+  assert.equal((await session.matchLocal()).ollama, "ready");
+  assert.deepEqual(await session.localModels(), []);
+  stdout += "qwen3.5:4b   abcd  4 GB   yesterday\r\n\nother:latest  efgh  5 GB  today\n";
+  const match = await session.matchLocal();
+  assert.equal(match.best, "qwen3.5:4b");
+  assert.equal(match.models[0].installed, true);
+  assert.deepEqual(await session.localModels(), ["qwen3.5:4b", "other:latest"]);
+});
 
 test("one project is opened or closed at a time", async (t) => {
   const { ws, session, opened } = open(t);
@@ -132,4 +161,19 @@ test("a new chat gets the first goal sent to it as its title", async (t) => {
   await session.closeProject();
   const saved = JSON.parse(await ws.run("architect-chat", "list", "--json")) as { id: string; title: string }[];
   assert.deepEqual(saved.filter((c) => c.title).map((c) => c.id), ["brand-new"]);
+});
+
+test("continuing on a phone types the command and never titles the chat", async (t) => {
+  const { ws, session, pty } = open(t);
+  assert.equal((await session.architectOpenPhone()).ok, false, "no project is open");
+  assert.equal((await session.openProject(ws.project)).ok, true);
+  assert.equal((await session.architectOpenPhone()).ok, false, "nothing is running");
+  assert.deepEqual(pty.written, []);
+
+  assert.equal(session.architectStart(SIZE).status, "running");
+  assert.equal((await session.architectOpenPhone()).ok, true);
+  assert.deepEqual(pty.written, ["\x1b[200~/remote-control\x1b[201~", "\r"]);
+  assert.equal((await session.architectSendGoal("add gift cards")).ok, true);
+  await ws.run("architect-chat", "save", "--provider=claude", "--id=brand-new");
+  await waitFor(() => chatsOf(session).find((c) => c.id === "brand-new")?.title === "add gift cards", "the title");
 });

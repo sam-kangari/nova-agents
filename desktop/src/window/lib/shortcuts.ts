@@ -11,7 +11,7 @@ export const SHORTCUTS: readonly ShortcutGroup[] = [
   {
     title: "Anywhere",
     rows: [
-      { keys: ["1", "2", "3", "4"], does: "Open Team, Board, History or Agents" },
+      { keys: ["1", "2", "3", "4", "5"], does: "Open Team, Board, History, Agents or Insights" },
       { keys: ["N"], does: "New task" },
       { keys: ["/"], does: "Search the board or history" },
       { keys: ["?"], does: "Show these shortcuts" },

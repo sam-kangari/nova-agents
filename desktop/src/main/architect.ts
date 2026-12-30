@@ -374,6 +374,17 @@ export class ArchitectSession {
     return this.enqueuePaste(clean);
   }
 
+  /** Claude's own panel then shows the link and the QR code. Other CLIs have no such command. */
+  async openPhone(): Promise<Result> {
+    if (!this.pty || this.current.status !== "running") {
+      return { ok: false, code: CODE_NOT_RUN, message: "The architect is not running." };
+    }
+    if (this.current.provider !== "claude") {
+      return { ok: false, code: CODE_NOT_RUN, message: "Only a Claude architect can continue on a phone." };
+    }
+    return this.enqueuePaste("/remote-control");
+  }
+
   /** Ends the architect, its descendants, and anything on its tty synchronously. */
   dispose(): void {
     const pty = this.pty;

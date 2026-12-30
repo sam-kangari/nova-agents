@@ -910,6 +910,7 @@ summary:hover { color: var(--accent-hover); }
   .stage { padding: 4px 7px; gap: 4px; }
   .stage svg { display: none; }
   .flow li + li::before { padding: 0 2px; }
+  .arch-phone-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .term-center { padding: var(--s4); }
   .arch-start { gap: var(--s3); }
   .last-chat-card, .arch-steps-card { padding: var(--s3); }

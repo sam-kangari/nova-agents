@@ -20,6 +20,8 @@ import { BoardScreen, focusColumn } from "./screens/board.tsx";
 import type { BoardView } from "./screens/board.tsx";
 import { HistoryScreen } from "./screens/history.tsx";
 import type { HistoryView } from "./screens/history.tsx";
+import { InsightsScreen } from "./screens/insights.tsx";
+import type { InsightsView } from "./screens/insights.tsx";
 import { NewTaskSheet } from "./screens/new-task.tsx";
 import { TeamScreen } from "./screens/team.tsx";
 import { Welcome } from "./screens/welcome.tsx";
@@ -215,6 +217,7 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
   const [view, setView] = useState<BoardView>({ search: "", filter: "all", cancelled: false });
   const [historyView, setHistoryView] = useState<HistoryView>(
     { show: start.show ?? "tasks", search: "", agent: "all", outcome: "all" });
+  const [insightsView, setInsightsView] = useState<InsightsView>({ range: "7d", agent: "all" });
   /** A saved chat the Team screen still has to open. */
   const [chatRequest, setChatRequest] = useState<string | null>(null);
   const drafts = useMemo(() => new Map<string, unknown>(), []);
@@ -302,7 +305,7 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
       if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
       if (document.querySelector("dialog[open], [role=menu]")) return;
       if ((event.target as Element).matches("input, textarea, select")) return;
-      const next = ({ "1": "team", "2": "board", "3": "history", "4": "agents" } as Record<string, Screen>)[event.key];
+      const next = ({ "1": "team", "2": "board", "3": "history", "4": "agents", "5": "insights" } as Record<string, Screen>)[event.key];
       if (next) {
         setScreen(next);
         focusSoon(`nav-${next}`);
@@ -328,6 +331,8 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
           setView={setView}
           historyView={historyView}
           setHistoryView={setHistoryView}
+          insightsView={insightsView}
+          setInsightsView={setInsightsView}
           go={go}
           chatRequest={chatRequest}
           onChatRequest={() => setChatRequest(null)}
@@ -339,12 +344,14 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
   );
 }
 
-function Window({ screen, view, setView, historyView, setHistoryView, go, chatRequest, onChatRequest }: {
+function Window({ screen, view, setView, historyView, setHistoryView, insightsView, setInsightsView, go, chatRequest, onChatRequest }: {
   screen: Screen;
   view: BoardView;
   setView: (view: BoardView) => void;
   historyView: HistoryView;
   setHistoryView: (view: HistoryView) => void;
+  insightsView: InsightsView;
+  setInsightsView: (view: InsightsView) => void;
   go: (screen: Screen) => void;
   chatRequest: string | null;
   onChatRequest: () => void;
@@ -371,6 +378,7 @@ function Window({ screen, view, setView, historyView, setHistoryView, go, chatRe
         )}
         {screen === "history" && <HistoryScreen view={historyView} setView={setHistoryView} />}
         {screen === "agents" && <AgentsScreen />}
+        {screen === "insights" && <InsightsScreen view={insightsView} setView={setInsightsView} />}
       </main>
     </div>
   );
