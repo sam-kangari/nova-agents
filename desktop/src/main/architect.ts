@@ -16,6 +16,12 @@ export const HISTORY_SLACK_BYTES = 256 * 1024;
 export const HIGH_WATER_CHARS = 1024 * 1024;
 export const LOW_WATER_CHARS = 512 * 1024;
 const ENTER_DELAY_MS = 120;
+/** A reopened chat that ends with an error this soon was never opened. */
+export const REOPEN_FAILED_MS = 20_000;
+/** `bin/architect` ends with this when the chat is not in the list. */
+const UNKNOWN_CHAT_CODE = 4;
+/** The CLI is missing or cannot run, which says nothing about the chat. */
+const NO_CLI_CODES = [126, 127];
 
 interface Proc {
   pid: number;
@@ -201,6 +207,7 @@ export interface ArchitectSessionOptions {
   isWindowLive: () => boolean;
   /** Tests pass their own. */
   spawnPty?: typeof spawn;
+  now?: () => number;
   onData: (chunk: string) => void;
   onState: (state: ArchitectState) => void;
 }
@@ -235,7 +242,8 @@ export class ArchitectSession {
     return trimHistory(this.historyText);
   }
 
-  start(size: { cols: number; rows: number }, goal?: string): ArchitectState {
+  /** `chat` reopens a saved chat, in the CLI it belongs to. */
+  start(size: { cols: number; rows: number }, goal?: string, chat?: { id: string; provider: Provider }): ArchitectState {
     this.dispose();
     this.historyText = "";
     this.historyBytes = 0;
@@ -250,11 +258,15 @@ export class ArchitectSession {
     env.PATH = this.options.path;
     if (!env.LANG && !env.LC_ALL && !env.LC_CTYPE) env.LANG = "en_US.UTF-8";
     env.TERM_PROGRAM = "NovaAgents";
+    // Set here and nowhere else: what the app inherited was dropped above.
+    if (chat) env.ORCH_ARCHITECT_RESUME = chat.id;
 
     const runId = randomUUID();
     const trimmedGoal = goal?.trim() ?? "";
     const args = trimmedGoal ? [runId, trimmedGoal] : [runId];
-    const provider = this.options.getProvider();
+    const provider = chat?.provider ?? this.options.getProvider();
+    const now = this.options.now ?? Date.now;
+    const startedAt = now();
 
     let pty: IPty;
     try {
@@ -271,7 +283,7 @@ export class ArchitectSession {
     }
 
     this.pty = pty;
-    this.setState({ status: "running", provider });
+    this.setState({ status: "running", provider, ...(chat ? { chat: chat.id } : {}) });
 
     pty.onData((chunk) => {
       if (this.pty !== pty) return;
@@ -291,10 +303,19 @@ export class ArchitectSession {
       this.pty = null;
       this.undrawn = 0;
       this.paused = false;
-      this.setState({ status: "ended", code: exitCode });
+      const reopenFailed = chat !== undefined && exitCode !== 0 && !NO_CLI_CODES.includes(exitCode)
+        && (exitCode === UNKNOWN_CHAT_CODE || now() - startedAt < REOPEN_FAILED_MS);
+      this.setState({ status: "ended", code: exitCode, ...(reopenFailed ? { reopenFailed } : {}) });
     });
 
     return this.current;
+  }
+
+  /** A saved chat that cannot be opened. A CLI that is running stays as it is. */
+  refuseChat(message: string): ArchitectState {
+    const refused: ArchitectState = { status: "failed", message, reopenFailed: true };
+    if (!this.pty) this.setState(refused);
+    return refused;
   }
 
   stop(): ArchitectState {

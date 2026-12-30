@@ -13,6 +13,7 @@ import type {
   ModelChange,
   NewAgent,
   NewTask,
+  Provider,
   Result,
   Retry,
   Status,
@@ -30,6 +31,8 @@ const STATUSES = ["queued", "running", "review", "blocked", "done", "failed", "c
 /** The states a task can be continued from. */
 const CONTINUABLE = ["review", "done", "failed", "blocked", "cancelled"];
 const LOCAL_AGENT_TYPES = ["ollama", "lmstudio"];
+/** The same rule as the engine, so an id can never become an option or a path. */
+export const CHAT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const CONFIG_KEYS = ["dashboard.motion", "dashboard.agents", "worker.poll", "worker.timeout_min"];
 
 export interface EngineOptions {
@@ -64,6 +67,11 @@ const agentId = (id: string) => {
 const oneOf = (value: string, allowed: string[], what: string) => {
   check(allowed.includes(value), `not ${what}: ${value}`);
   return value;
+};
+
+const chatId = (id: string) => {
+  check(typeof id === "string" && CHAT_ID.test(id), `not a chat id: ${id}`);
+  return id;
 };
 
 const model = (value: string) => {
@@ -284,5 +292,20 @@ export class Engine implements Actions {
 
   removeAgent(agent: string): Promise<Result> {
     return this.action(() => ({ args: ["agent", "rm", agentId(agent)] }));
+  }
+
+  /** Removes a chat from our list only. */
+  forgetChat(id: string): Promise<Result> {
+    return this.action(() => ({ args: ["architect-chat", "forget", chatId(id)] }));
+  }
+
+  /** Gives a saved chat that has no title this one. The engine never replaces a title. */
+  titleChat(provider: Provider, id: string, title: string): Promise<Result> {
+    return this.action(() => ({
+      args: [
+        "architect-chat", "save", `--provider=${oneOf(provider, PROVIDERS, "a provider")}`,
+        `--id=${chatId(id)}`, `--title=${title}`,
+      ],
+    }));
   }
 }

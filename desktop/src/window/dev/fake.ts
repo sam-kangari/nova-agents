@@ -2,7 +2,7 @@
 import "./board.js";
 import { CODE_BAD_INPUT } from "../../shared/types.ts";
 import type {
-  Actions, Agent, ArchitectNudge, ArchitectState, BoardState, Bridge, Effort, OpenProject, ProjectStatus, RecentProject,
+  Actions, Agent, ArchitectChat, ArchitectNudge, ArchitectState, BoardState, Bridge, Effort, OpenProject, ProjectStatus, RecentProject,
   Result, Snapshot, Status, Task, TeamEvent, TeamState,
 } from "../../shared/types.ts";
 import { isClaudeWorker } from "../lib/agents.ts";
@@ -72,7 +72,21 @@ const RECENT: (RecentProject & { status: ProjectStatus })[] = [
   { path: "/Users/you/projects/gone", name: "gone", opened: Date.now() - 3e8, missing: true, status: "notInstalled" },
 ];
 
-export function createFake(state: FakeState, arch?: "off" | "running" | "ended" | "failed"): Fake {
+/** The preview's chat that the CLI no longer has. */
+export const GONE_CHAT = "preview-gone";
+
+function sampleChats(now: number): ArchitectChat[] {
+  const chat = (id: string, provider: ArchitectChat["provider"], title: string, age: number): ArchitectChat =>
+    ({ id, provider, title, started: now - age - 900, last: now - age });
+  return [
+    chat("preview-checkout", "claude", "Add gift cards to checkout", 2 * 3600),
+    chat("preview-untitled", "codex", "", 26 * 3600),
+    chat("preview-search", "gemini", "Make the product search forgive typing mistakes and suggest close matches", 3 * 86400),
+    chat(GONE_CHAT, "claude", "An old payment experiment (cannot be opened)", 12 * 86400),
+  ];
+}
+
+export function createFake(state: FakeState, arch?: "off" | "running" | "ended" | "failed", saved?: "none" | "old"): Fake {
   const sample = window as unknown as Sample;
   const data = shifted(sample.BOARD);
   const stale = state === "lost";
@@ -87,6 +101,9 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
     if (data.architect.heartbeat) data.architect.heartbeat.note = "waiting for a goal";
   }
   if (state === "busy") data.team.owner = "tmux";
+  if (saved !== "old") {
+    data.architect.chats = saved === "none" || state === "empty" ? [] : sampleChats(Date.now() / 1000);
+  }
 
   const board = listeners<BoardState>();
   const teamStates = listeners<TeamState>();
@@ -448,15 +465,40 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
     },
     architect: {
       state: () => Promise.resolve(architect),
-      start(size, goal) {
-        note("architect.start", size, goal);
+      start(size, goal, chat) {
+        note("architect.start", size, goal, chat);
+        const found = data.architect.chats?.find((c) => c.id === chat);
+        if (chat && !found) {
+          const refused: ArchitectState = { status: "failed", message: "That chat is no longer in the list.", reopenFailed: true };
+          if (architect.status !== "running") setArch(refused);
+          return Promise.resolve(refused);
+        }
         history = "";
-        setArch({ status: "running", provider: data.architect.provider });
+        const run: ArchitectState = found
+          ? { status: "running", provider: found.provider, chat: found.id }
+          : { status: "running", provider: data.architect.provider };
+        setArch(run);
+        if (found) {
+          found.last = Date.now() / 1000;
+          changed();
+        }
         setTimeout(() => {
+          if (architect !== run) return;
+          if (chat === GONE_CHAT) {
+            say(`No conversation found with session ID: ${chat}\n`);
+            setArch({ status: "ended", code: 1, reopenFailed: true });
+            return;
+          }
           say(BANNER);
           if (goal) say(`${goal}\n\n\x1b[36m●\x1b[0m I will split this into tasks.\n\x1b[33m>\x1b[0m `);
         }, 60);
         return Promise.resolve(architect);
+      },
+      forgetChat(id) {
+        note("architect.forgetChat", id);
+        if (data.architect.chats) data.architect.chats = data.architect.chats.filter((c) => c.id !== id);
+        changed();
+        return Promise.resolve(ok());
       },
       stop() {
         note("architect.stop");

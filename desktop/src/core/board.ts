@@ -134,7 +134,9 @@ export class Board {
         // Gone, which also changes the stamp.
       }
     };
-    for (const name of ["settings.json", "config.sh", "state/team.json"]) add(join(home, name));
+    for (const name of ["settings.json", "config.sh", "state/team.json", "state/architect-chats.json"]) {
+      add(join(home, name));
+    }
     for (const folder of ["state/tasks", "state/agents"]) {
       let names: string[] = [];
       try {

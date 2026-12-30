@@ -31,6 +31,7 @@ export interface Start {
   task?: string;
   tab?: Tab;
   newTask?: boolean;
+  show?: HistoryView["show"];
   theme?: Theme;
 }
 
@@ -212,7 +213,10 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
   const [open, setOpen] = useState<OpenTask | null>(null);
   const [adding, setAdding] = useState(false);
   const [view, setView] = useState<BoardView>({ search: "", filter: "all", cancelled: false });
-  const [historyView, setHistoryView] = useState<HistoryView>({ search: "", agent: "all", outcome: "all" });
+  const [historyView, setHistoryView] = useState<HistoryView>(
+    { show: start.show ?? "tasks", search: "", agent: "all", outcome: "all" });
+  /** A saved chat the Team screen still has to open. */
+  const [chatRequest, setChatRequest] = useState<string | null>(null);
   const drafts = useMemo(() => new Map<string, unknown>(), []);
   const taskLock = useMemo(() => createTaskLock(), []);
   const prevSnapshot = useRef(snapshot);
@@ -269,6 +273,10 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
     setOpen,
     closeTask,
     newTask: () => setAdding(true),
+    continueChat(id) {
+      setChatRequest(id);
+      go("team");
+    },
     switchProject() {
       void bridge.projects.close().then((result) => {
         if (result.ok) onClosed();
@@ -321,6 +329,8 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
           historyView={historyView}
           setHistoryView={setHistoryView}
           go={go}
+          chatRequest={chatRequest}
+          onChatRequest={() => setChatRequest(null)}
         />
         {openTask && open && <Drawer key={open.id} task={openTask} open={open} />}
         {adding && <NewTaskSheet onClose={() => setAdding(false)} />}
@@ -329,13 +339,15 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
   );
 }
 
-function Window({ screen, view, setView, historyView, setHistoryView, go }: {
+function Window({ screen, view, setView, historyView, setHistoryView, go, chatRequest, onChatRequest }: {
   screen: Screen;
   view: BoardView;
   setView: (view: BoardView) => void;
   historyView: HistoryView;
   setHistoryView: (view: HistoryView) => void;
   go: (screen: Screen) => void;
+  chatRequest: string | null;
+  onChatRequest: () => void;
 }) {
   return (
     <div className="shell">
@@ -346,10 +358,11 @@ function Window({ screen, view, setView, historyView, setHistoryView, go }: {
       <main id="main" className={`main screen-${screen}`} tabIndex={-1}>
         <Banner />
         {/* Always there, so that the terminal stays alive on other screens. */}
-        <TeamScreen hidden={screen !== "team"} openColumn={(stage) => {
-          go("board");
-          setTimeout(() => focusColumn(stage));
-        }} />
+        <TeamScreen hidden={screen !== "team"} chatRequest={chatRequest} onChatRequest={onChatRequest}
+          openColumn={(stage) => {
+            go("board");
+            setTimeout(() => focusColumn(stage));
+          }} />
         {screen === "board" && (
           <BoardScreen view={view} setView={setView} onGiveGoal={() => {
             go("team");

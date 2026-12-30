@@ -580,6 +580,21 @@ summary { cursor: pointer; font-weight: 600; color: var(--accent); }
   font-variant-numeric: tabular-nums;
 }
 .history-continue { flex: none; }
+/* the header ends where the list ends */
+.toolbar.history-toolbar { padding-right: max(var(--s4), calc(100% - 1040px - var(--s4))); }
+.history-show { flex: none; }
+.history-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); flex-basis: 100%; min-width: 0; }
+.chat-row { contain-intrinsic-size: auto 56px; }
+.chat-info { flex: 1; min-width: 0; display: grid; gap: 4px; padding: var(--s2) var(--s3); }
+
+/* ---------- saved chats on the Team screen ---------- */
+.chat-start { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); }
+.last-chat { display: flex; flex-wrap: wrap; column-gap: var(--s2); min-width: 0; max-width: 100%; font-size: var(--fs-s); }
+.last-chat > * { white-space: nowrap; }
+.last-chat .clip { max-width: 100%; font-weight: 600; }
+.term-center .last-chat { justify-content: center; max-width: 380px; }
+.term-end { flex-wrap: wrap; }
+.term-end > .grow { flex-basis: 220px; }
 
 /* ---------- smaller window ---------- */
 @media (max-width: 1180px) {
@@ -617,6 +632,8 @@ summary { cursor: pointer; font-weight: 600; color: var(--accent); }
   .cards { padding-inline: 5px; }
   .column h2 { font-size: var(--fs-s); gap: 4px; padding-inline: 6px; }
   .history-page { padding-inline: var(--s3); gap: var(--s3); }
+  .toolbar.history-toolbar { padding-right: max(var(--s3), calc(100% - 1040px - var(--s3))); }
+  .chat-info { padding: var(--s2); }
   .history-row { padding-right: var(--s2); }
   .history-open { padding: var(--s2); }
   .history-bottom { flex-wrap: wrap; gap: var(--s1) var(--s2); }

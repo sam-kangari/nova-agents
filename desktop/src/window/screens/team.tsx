@@ -1,7 +1,7 @@
 // The Team screen: the architect, what needs you, and one card per agent.
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { Agent, ArchitectState } from "../../shared/types.ts";
+import type { Agent, ArchitectChat, ArchitectState } from "../../shared/types.ts";
 import { focusKey } from "../components/focus.ts";
 import { errorText, useNow, useNudges } from "../components/hooks.ts";
 import { Bars, Icon, Mark, Pill } from "../components/icons.tsx";
@@ -13,12 +13,20 @@ import { TerminalPane } from "../components/terminal.tsx";
 import type { TerminalHandle } from "../components/terminal.tsx";
 import { useCalls, useShell } from "../context.ts";
 import { lookOf, OFF_IN_APP } from "../lib/agents.ts";
+import { chatList, chatTitle, reopenProblem } from "../lib/chats.ts";
 import { plainError } from "../lib/errors.ts";
-import { plural, since } from "../lib/format.ts";
+import { ago, plural, since } from "../lib/format.ts";
 import { stuckReason, summaryOf } from "../lib/result.ts";
 import { inStage, needsYou, STAGES } from "../lib/tasks.ts";
 
-export function TeamScreen({ hidden, openColumn }: { hidden: boolean; openColumn: (stage: string) => void }) {
+interface ChatRequest {
+  /** A saved chat to reopen, asked for on another screen. */
+  chatRequest: string | null;
+  onChatRequest: () => void;
+}
+
+export function TeamScreen({ hidden, openColumn, chatRequest, onChatRequest }:
+  ChatRequest & { hidden: boolean; openColumn: (stage: string) => void }) {
   const { snapshot, stale } = useShell();
   const working = snapshot.tasks.filter((t) => t.status === "running").length;
   const waiting = needsYou(snapshot.tasks).length;
@@ -49,7 +57,7 @@ export function TeamScreen({ hidden, openColumn }: { hidden: boolean; openColumn
       </div>
       <BoardProgressBar tasks={snapshot.tasks} />
       <div className="team-grid">
-        <ArchitectPanel />
+        <ArchitectPanel chatRequest={chatRequest} onChatRequest={onChatRequest} />
         <div className="side">
           <Needs />
           <Agents />
@@ -59,7 +67,7 @@ export function TeamScreen({ hidden, openColumn }: { hidden: boolean; openColumn
   );
 }
 
-function ArchitectPanel() {
+function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
   const shell = useShell();
   const { snapshot, bridge, team, architect: state } = shell;
   const { confirm } = useOverlays();
@@ -90,6 +98,9 @@ function ArchitectPanel() {
   const provider = state?.status === "running" ? state.provider : snapshot.architect.provider;
   const waitingNudges = nudges ?? [];
   const currentNudge = waitingNudges[0] ?? null;
+  const problem = reopenProblem(state);
+  // After a chat that did not open, only a new one is offered: it is still first in the list.
+  const lastChat = problem ? null : chatList(snapshot.architect)?.[0] ?? null;
   const moreNudges = Math.max(0, waitingNudges.length - 1);
 
   useEffect(() => {
@@ -158,7 +169,7 @@ function ArchitectPanel() {
   };
 
   /** Starts the CLI. Returns its answer, or null when a start is already under way or threw. */
-  async function start(first?: string): Promise<ArchitectState | null> {
+  async function start(first?: string, chat?: string): Promise<ArchitectState | null> {
     if (starting.current) return null;
     starting.current = true;
     sawErrorDuringStart.current = false;
@@ -168,10 +179,14 @@ function ArchitectPanel() {
     setError("");
     terminal.current!.reset();
     try {
-      const next = await bridge.architect.start(terminal.current!.size(), first);
+      const next = await bridge.architect.start(terminal.current!.size(), first, chat);
       if (next.status !== "running") {
         focusOnRun.current = false;
         startedGoal.current = null;
+      } else if (running) {
+        // One chat took the place of another, so `running` never changed.
+        focusOnRun.current = false;
+        terminal.current?.focus();
       }
       return next;
     } catch (failure) {
@@ -185,6 +200,25 @@ function ArchitectPanel() {
     }
   }
 
+  /** A new chat, or a saved one when `chat` is given, with the goal if there is one. */
+  async function launch(text: string, chat?: string) {
+    const next = await start(text || undefined, chat);
+    if (!next) return;
+    if (!text) {
+      // With a CLI still running, a refused chat has nowhere else to show.
+      if (running && next.status === "failed") setError(next.message);
+    } else if (next.status === "running" && !sawErrorDuringStart.current) {
+      setGoal((cur) => clearSentGoal(cur, text));
+    } else setError("The architect did not start. Your goal is still here.");
+  }
+
+  useEffect(() => {
+    if (!chatRequest) return;
+    onChatRequest();
+    if (state?.status === "running" && state.chat === chatRequest) terminal.current?.focus();
+    else void launch("", chatRequest);
+  }, [chatRequest]);
+
   async function send(event: FormEvent) {
     event.preventDefault();
     const text = goal.trim();
@@ -197,14 +231,7 @@ function ArchitectPanel() {
         setGoal((cur) => clearSentGoal(cur, text));
         setError("");
       } else setError(plainError(result));
-    } else {
-      const next = await start(text);
-      if (next?.status === "running" && !sawErrorDuringStart.current) {
-        setGoal((cur) => clearSentGoal(cur, text));
-      } else if (next) {
-        setError("The architect did not start. Your goal is still here.");
-      }
-    }
+    } else await launch(text);
   }
 
   async function answerNudge(id: number, sendToCli: boolean) {
@@ -273,23 +300,56 @@ function ArchitectPanel() {
             text={snapshot.tasks.length
               ? "It plans the work, hands out tasks and checks them."
               : "Type a goal below. The architect splits it into tasks for the agents."}>
-            <button type="button" className="btn primary" data-key="arch-start" disabled={!state || busy} onClick={() => void start()}>
-              {busy ? "Starting..." : "Start architect"}
-            </button>
+            {lastChat ? (
+              <>
+                <div className="chat-start">
+                  <button type="button" className="btn primary" data-key="arch-start" aria-describedby="last-chat"
+                    disabled={!state || busy} onClick={() => void launch(goal.trim(), lastChat.id)}>
+                    {busy ? "Starting..." : "Continue last chat"}
+                  </button>
+                  <button type="button" className="btn" data-key="arch-new" disabled={!state || busy}
+                    onClick={() => void launch("")}>
+                    New chat
+                  </button>
+                </div>
+                <p id="last-chat" className="muted last-chat"><LastChat chat={lastChat} /></p>
+              </>
+            ) : (
+              <button type="button" className="btn primary" data-key="arch-start" disabled={!state || busy} onClick={() => void start()}>
+                {busy ? "Starting..." : "Start architect"}
+              </button>
+            )}
           </Cover>
         )}
       </div>
       {!elsewhere && (state?.status === "ended" || state?.status === "failed") && (
         <div className="term-end" role="status">
           <Icon name={state.status === "failed" ? "failed" : "blocked"} />
-          <p className="grow">
-            {state.status === "failed"
-              ? <><strong>The architect did not run. </strong>{state.message}</>
-              : <><strong>The architect ended</strong>{state.code ? ` with code ${state.code}.` : "."}</>}
-          </p>
-          <button type="button" className="btn primary" data-key="arch-start" disabled={busy} onClick={() => void start()}>
-            {busy ? "Starting..." : "Start again"}
-          </button>
+          <div className="grow">
+            <p>
+              {problem
+                ? <><strong>This chat could not be reopened. </strong>{problem}</>
+                : state.status === "failed"
+                  ? <><strong>The architect did not run. </strong>{state.message}</>
+                  : <><strong>The architect ended</strong>{state.code ? ` with code ${state.code}.` : "."}</>}
+            </p>
+            {lastChat && <p id="last-chat" className="muted last-chat"><LastChat chat={lastChat} /></p>}
+          </div>
+          {lastChat ? (
+            <>
+              <button type="button" className="btn primary" data-key="arch-start" aria-describedby="last-chat"
+                disabled={busy} onClick={() => void launch(goal.trim(), lastChat.id)}>
+                {busy ? "Starting..." : "Continue last chat"}
+              </button>
+              <button type="button" className="btn" data-key="arch-new" disabled={busy} onClick={() => void launch("")}>
+                New chat
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn primary" data-key="arch-start" disabled={busy} onClick={() => void start()}>
+              {busy ? "Starting..." : problem ? "New chat" : "Start again"}
+            </button>
+          )}
         </div>
       )}
       <div className="sr" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
@@ -321,11 +381,26 @@ function ArchitectPanel() {
           </button>
         </div>
         {error && <p className="error" id="goal-error" role="alert">{error}</p>}
+        {!elsewhere && !running && lastChat && goal.trim() && (
+          <p className="note-line">Send starts a new chat. Continue last chat takes this goal with it.</p>
+        )}
         {!elsewhere && (team.status === "off" || team.status === "failed") && (
           <p className="note-line">The team is off, so tasks wait until you start it.</p>
         )}
       </form>
     </section>
+  );
+}
+
+/** Which chat "Continue last chat" opens. */
+function LastChat({ chat }: { chat: ArchitectChat }) {
+  const now = useNow();
+  const title = chatTitle(chat);
+  return (
+    <>
+      <span className="clip" title={title}>{title}</span>
+      <span>{chat.provider}, used {ago(chat.last, now)}</span>
+    </>
   );
 }
 

@@ -22,6 +22,7 @@ import { Session } from "./session.ts";
 import {
   expectAgentId,
   expectArchitectChoice,
+  expectChatId,
   expectConfigPair,
   expectEffort,
   expectGoal,
@@ -361,10 +362,15 @@ function registerIpc(session: Session): void {
 
   // Architect
   handle(CH.architectState, () => session.architectState());
-  handle(CH.architectStart, (_event, size, goal) =>
-    session.architectStart(expectTermSize(size), goal === undefined ? undefined : expectGoal(goal)),
+  handle(CH.architectStart, (_event, size, goal, chat) =>
+    session.architectStart(
+      expectTermSize(size),
+      goal === undefined ? undefined : expectGoal(goal),
+      chat === undefined ? undefined : expectChatId(chat),
+    ),
   );
   handle(CH.architectStop, () => session.architectStop());
+  handleAction(CH.architectForgetChat, (id) => session.runAction((e) => e.forgetChat(expectChatId(id))));
   handleAction(CH.architectSendGoal, (text) => session.architectSendGoal(expectGoal(text)));
   handle(CH.architectHistory, () => session.architectHistory());
   handle(CH.architectNudges, () => session.nudges());

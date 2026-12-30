@@ -98,6 +98,19 @@ export interface Architect {
   model: string | null;
   effort: RunEffort | null;
   heartbeat: Heartbeat | null;
+  /** Chats that can be reopened, newest first. Missing on older engines. */
+  chats?: ArchitectChat[];
+}
+
+/** One saved chat with the architect. What was said stays with the CLI. */
+export interface ArchitectChat {
+  id: string;
+  provider: Provider;
+  /** The first goal on one line, or empty. */
+  title: string;
+  started: number;
+  /** When it was last used. */
+  last: number;
 }
 
 export interface TeamRecord {
@@ -267,9 +280,11 @@ export interface Discovery {
 /** The architect's own command line, running in the terminal panel. */
 export type ArchitectState =
   | { status: "off" }
-  | { status: "running"; provider: Provider }
-  | { status: "ended"; code: number }
-  | { status: "failed"; message: string };
+  /** `chat` is set when this run reopened a saved chat. */
+  | { status: "running"; provider: Provider; chat?: string }
+  /** `reopenFailed` is set when a saved chat could not be opened. */
+  | { status: "ended"; code: number; reopenFailed?: boolean }
+  | { status: "failed"; message: string; reopenFailed?: boolean };
 
 /** Something an agent or a script wants to tell the architect. It waits for the person to send it. */
 export interface ArchitectNudge {
@@ -319,11 +334,14 @@ export interface Bridge {
   architect: {
     state(): Promise<ArchitectState>;
     /**
-     * Starts the chosen CLI, with a first goal if there is one. The CLI can end
-     * at once, so `onState` is what counts and not the answer.
+     * Starts the chosen CLI, with a first goal if there is one. With `chat` it
+     * reopens that saved chat in the CLI it belongs to. The CLI can end at once,
+     * so `onState` is what counts and not the answer.
      */
-    start(size: { cols: number; rows: number }, goal?: string): Promise<ArchitectState>;
+    start(size: { cols: number; rows: number }, goal?: string, chat?: string): Promise<ArchitectState>;
     stop(): Promise<ArchitectState>;
+    /** Removes a chat from our list. It stays in the CLI's own history. */
+    forgetChat(id: string): Promise<Result>;
     /** Pastes the text into the running CLI and presses Enter. */
     sendGoal(text: string): Promise<Result>;
     /**

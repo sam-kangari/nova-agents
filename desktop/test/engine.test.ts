@@ -275,3 +275,20 @@ exit 2`);
   }
   assert.equal(readFileSync(seen, "utf8"), "");
 });
+
+test("chats are titled and forgotten, and a bad id never reaches the engine", async (t) => {
+  const ws = workspace(t);
+  const list = async () => JSON.parse(await ws.run("architect-chat", "list", "--json")) as { id: string; title: string }[];
+  assert.equal((await ws.engine.titleChat("claude", "abc", "--force it")).ok, true);
+  assert.equal((await ws.engine.titleChat("claude", "abc", "another")).ok, true);
+  assert.deepEqual((await list()).map((c) => [c.id, c.title]), [["abc", "--force it"]]);
+
+  for (const id of ["--last", "../x", ""]) {
+    const refused = await ws.engine.forgetChat(id);
+    assert.equal(!refused.ok && refused.code, 2, id);
+    assert.equal((await ws.engine.titleChat("claude", id, "x")).ok, false, id);
+  }
+  assert.equal((await list()).length, 1);
+  assert.equal((await ws.engine.forgetChat("abc")).ok, true);
+  assert.deepEqual(await list(), []);
+});

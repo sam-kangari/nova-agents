@@ -35,6 +35,7 @@ export const CH = {
   architectState: "nova:architect:state",
   architectStart: "nova:architect:start",
   architectStop: "nova:architect:stop",
+  architectForgetChat: "nova:architect:forgetChat",
   architectSendGoal: "nova:architect:sendGoal",
   architectHistory: "nova:architect:history",
   architectWrite: "nova:architect:write",

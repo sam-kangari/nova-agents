@@ -1,4 +1,5 @@
 // Runtime checks for every IPC argument and stack-free error formatting.
+import { CHAT_ID } from "../core/engine.ts";
 import type {
   ArchitectChoice,
   ConfigKey,
@@ -75,6 +76,12 @@ export function expectGoal(value: unknown): string {
     fail(`The goal is too long. Keep it under ${MAX_GOAL_CHARS.toLocaleString("en-US")} characters.`);
   }
   return value;
+}
+
+export function expectChatId(value: unknown): string {
+  const id = expectString(value, "chat id", 128);
+  if (!CHAT_ID.test(id)) fail("not a chat id");
+  return id;
 }
 
 export function expectStatus(value: unknown): Status {

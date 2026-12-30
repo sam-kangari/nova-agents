@@ -34,6 +34,8 @@ export interface Shell {
   setOpen(open: OpenTask): void;
   closeTask(): void;
   newTask(): void;
+  /** Shows the Team screen and reopens a saved chat there. Ask first if a CLI runs. */
+  continueChat(id: string): void;
   switchProject(): void;
   /** A Claude worker: the app never starts one. */
   offInApp(agent: Agent | undefined): boolean;

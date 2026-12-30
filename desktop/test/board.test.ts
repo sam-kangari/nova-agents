@@ -213,3 +213,13 @@ test("stop ends the reads, and start works again", async (t) => {
   await board.start();
   assert.equal(titles()?.length, 2);
 });
+
+test("notices saved chats, which change no other file", async (t) => {
+  const { ws, board } = await setup(t);
+  await board.start();
+  assert.deepEqual(board.current.snapshot!.architect.chats, []);
+  await ws.run("architect-chat", "save", "--provider=claude", "--id=abc", "--title=Hello");
+  await waitFor(() => board.current.snapshot!.architect.chats?.length === 1, "the saved chat");
+  await ws.run("architect-chat", "forget", "abc");
+  await waitFor(() => board.current.snapshot!.architect.chats?.length === 0, "the removed chat");
+});

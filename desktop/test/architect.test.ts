@@ -95,3 +95,67 @@ test("cleanup never groups unrelated processes by a missing Linux or Mac termina
     { pid: 40, ppid: 1, tty: "pts/3" },
   ], 20, 10)], [20, 30]);
 });
+
+/** A session whose CLI can be made to end, with what it was started with. */
+function withExit() {
+  const clock = { now: 1_000_000 };
+  const envs: Array<Record<string, string>> = [];
+  const pty = fakePty();
+  let exit: (end: { exitCode: number }) => void = () => {};
+  const session = new ArchitectSession({
+    engineHome: "/nowhere",
+    projectRoot: "/nowhere",
+    path: "/usr/bin:/bin",
+    getProvider: () => "claude",
+    isWindowLive: () => true,
+    now: () => clock.now,
+    spawnPty: ((...call: Parameters<typeof pty.spawn>) => {
+      envs.push((call[2] as { env: Record<string, string> }).env);
+      const onExit = (listener: typeof exit) => void (exit = listener);
+      return { ...pty.spawn(...call), onExit };
+    }) as unknown as typeof pty.spawn,
+    onData: () => {},
+    onState: () => {},
+  });
+  const size = { cols: 80, rows: 24 };
+  return { session, envs, clock, size, end: (exitCode: number) => exit({ exitCode }) };
+}
+
+test("a saved chat is reopened in its own CLI, and only when one is asked for", (t) => {
+  process.env.ORCH_ARCHITECT_RESUME = "inherited";
+  t.after(() => delete process.env.ORCH_ARCHITECT_RESUME);
+  const { session, envs, size } = withExit();
+
+  assert.deepEqual(session.start(size), { status: "running", provider: "claude" });
+  assert.equal(envs[0]!.ORCH_ARCHITECT_RESUME, undefined);
+  assert.deepEqual(session.start(size, undefined, { id: "abc", provider: "codex" }),
+    { status: "running", provider: "codex", chat: "abc" });
+  assert.equal(envs[1]!.ORCH_ARCHITECT_RESUME, "abc");
+});
+
+test("a chat that ends at once with an error could not be reopened", () => {
+  const { session, clock, size, end } = withExit();
+  const chat = { id: "abc", provider: "claude" } as const;
+  const ended = (code: number, after: number, reopen: boolean) => {
+    session.start(size, undefined, reopen ? chat : undefined);
+    clock.now += after;
+    end(code);
+    return session.state;
+  };
+  assert.deepEqual(ended(1, 500, true), { status: "ended", code: 1, reopenFailed: true });
+  assert.deepEqual(ended(4, 60_000, true), { status: "ended", code: 4, reopenFailed: true });
+  // It worked for a while, was closed by hand, has no CLI, or was never a saved chat.
+  assert.deepEqual(ended(1, 60_000, true), { status: "ended", code: 1 });
+  assert.deepEqual(ended(0, 500, true), { status: "ended", code: 0 });
+  assert.deepEqual(ended(127, 500, true), { status: "ended", code: 127 });
+  assert.deepEqual(ended(1, 500, false), { status: "ended", code: 1 });
+});
+
+test("refusing a chat leaves a running CLI alone", () => {
+  const { session, size } = withExit();
+  assert.deepEqual(session.refuseChat("Gone."), { status: "failed", message: "Gone.", reopenFailed: true });
+  assert.deepEqual(session.state, { status: "failed", message: "Gone.", reopenFailed: true });
+  session.start(size);
+  assert.equal(session.refuseChat("Gone.").status, "failed");
+  assert.equal(session.state.status, "running");
+});

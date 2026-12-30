@@ -59,12 +59,13 @@ const bridge: Bridge = {
   },
   architect: {
     state: () => ipcRenderer.invoke(CH.architectState),
-    start: (size, goal) =>
-      ipcRenderer.invoke(CH.architectStart, size, goal).catch((error: Error) => {
+    start: (size, goal, chat) =>
+      ipcRenderer.invoke(CH.architectStart, size, goal, chat).catch((error: Error) => {
         // Only the reason, without what Electron puts in front of it.
         throw new Error(error.message.replace(/^Error invoking remote method '[^']*': (Error: )?/, ""));
       }),
     stop: () => ipcRenderer.invoke(CH.architectStop),
+    forgetChat: (id) => ipcRenderer.invoke(CH.architectForgetChat, id),
     sendGoal: (text) => ipcRenderer.invoke(CH.architectSendGoal, text),
     history: () => ipcRenderer.invoke(CH.architectHistory),
     write: (data) => ipcRenderer.send(CH.architectWrite, data),

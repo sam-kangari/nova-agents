@@ -1,16 +1,20 @@
-// The History screen: finished, failed and cancelled tasks, newest first, grouped by day.
+// The History screen: finished, failed and cancelled tasks, newest first, grouped by
+// day, and the saved chats with the architect.
 import { memo, useMemo } from "react";
 import type { Agent } from "../../shared/types.ts";
 import { focusKey } from "../components/focus.ts";
 import { Icon, Mark, Pill, Who } from "../components/icons.tsx";
 import { useShell } from "../context.ts";
+import { chatList } from "../lib/chats.ts";
 import { plural } from "../lib/format.ts";
 import { isPast, localDayKey, pastGroups } from "../lib/past.ts";
 import type { OutcomeFilter, PastItem } from "../lib/past.ts";
 import { duration } from "../lib/time.ts";
 import { NEXT_NOTE } from "../task/conversation.tsx";
+import { ChatList } from "./chats.tsx";
 
 export interface HistoryView {
+  show: "tasks" | "chats";
   search: string;
   agent: string;
   outcome: OutcomeFilter;
@@ -20,6 +24,11 @@ interface Props {
   view: HistoryView;
   setView: (view: HistoryView) => void;
 }
+
+const SHOWS: readonly [HistoryView["show"], string][] = [
+  ["tasks", "Tasks"],
+  ["chats", "Architect chats"],
+];
 
 const OUTCOMES: readonly [OutcomeFilter, string][] = [
   ["all", "All"],
@@ -32,6 +41,8 @@ export function HistoryScreen({ view, setView }: Props) {
   const shell = useShell();
   const { snapshot } = shell;
   const todayKey = localDayKey(snapshot.now);
+  const chats = useMemo(() => chatList(snapshot.architect), [snapshot.architect]);
+  const showChats = chats !== null && view.show === "chats";
 
   const totalPast = useMemo(
     () => snapshot.tasks.reduce((count, task) => count + (isPast(task) ? 1 : 0), 0),
@@ -68,7 +79,9 @@ export function HistoryScreen({ view, setView }: Props) {
     [groups],
   );
 
-  const subtitle = totalPast === 0
+  const subtitle = showChats
+    ? chats.length ? `${plural(chats.length, "saved chat")} in ${snapshot.project.name}` : "No saved chats yet."
+    : totalPast === 0
     ? "No past tasks yet."
     : shownCount === totalPast
       ? `${plural(totalPast, "past task")} in ${snapshot.project.name}`
@@ -76,57 +89,78 @@ export function HistoryScreen({ view, setView }: Props) {
 
   return (
     <div className="screen">
-      <div className="toolbar drag">
+      <div className="toolbar drag history-toolbar">
         <div>
           <h1>History</h1>
           <p className="muted">{subtitle}</p>
         </div>
-        <span className="grow" />
-        <div className="search">
-          <Icon name="search" size={15} />
-          <input
-            type="search"
-            data-key="search"
-            aria-label="Search past tasks"
-            placeholder="Search history  /"
-            value={view.search}
-            onChange={(e) => setView({ ...view, search: e.target.value })}
-          />
-        </div>
-        <div className="chips" role="group" aria-label="Show one agent">
-          {["all", ...agentIds].map((id) => {
-            const pressed = view.agent === id;
-            return (
+        {chats && (
+          <div className="seg history-show" role="group" aria-label="What to show">
+            {SHOWS.map(([id, label]) => (
               <button
                 type="button"
                 key={id}
-                className="chip"
-                data-key={`history-agent-${id}`}
-                aria-pressed={pressed}
-                onClick={() => setView({ ...view, agent: pressed || id === "all" ? "all" : id })}
+                data-key={`history-show-${id}`}
+                aria-pressed={view.show === id}
+                onClick={() => setView({ ...view, show: id })}
               >
-                {id !== "all" && <Mark id={id} agents={snapshot.agents} size={16} />}
-                {id === "all" ? "All" : id}
+                {label}
               </button>
-            );
-          })}
-        </div>
-        <div className="seg history-outcomes" role="group" aria-label="Filter by outcome">
-          {OUTCOMES.map(([id, label]) => (
-            <button
-              type="button"
-              key={id}
-              data-key={`history-outcome-${id}`}
-              aria-pressed={view.outcome === id}
-              onClick={() => setView({ ...view, outcome: id })}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
+        {!showChats && (
+          <div className="history-filters">
+            <div className="search">
+              <Icon name="search" size={15} />
+              <input
+                type="search"
+                data-key="search"
+                aria-label="Search past tasks"
+                placeholder="Search history  /"
+                value={view.search}
+                onChange={(e) => setView({ ...view, search: e.target.value })}
+              />
+            </div>
+            <div className="chips" role="group" aria-label="Show one agent">
+              {["all", ...agentIds].map((id) => {
+                const pressed = view.agent === id;
+                return (
+                  <button
+                    type="button"
+                    key={id}
+                    className="chip"
+                    data-key={`history-agent-${id}`}
+                    aria-pressed={pressed}
+                    onClick={() => setView({ ...view, agent: pressed || id === "all" ? "all" : id })}
+                  >
+                    {id !== "all" && <Mark id={id} agents={snapshot.agents} size={16} />}
+                    {id === "all" ? "All" : id}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="grow" />
+            <div className="seg history-outcomes" role="group" aria-label="Filter by outcome">
+              {OUTCOMES.map(([id, label]) => (
+                <button
+                  type="button"
+                  key={id}
+                  data-key={`history-outcome-${id}`}
+                  aria-pressed={view.outcome === id}
+                  onClick={() => setView({ ...view, outcome: id })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
-      {totalPast === 0 ? (
+      {showChats ? (
+        <ChatList chats={chats} />
+      ) : totalPast === 0 ? (
         <div className="blank">
           <Icon name="history" size={44} />
           <h2>No past tasks yet</h2>
@@ -145,7 +179,7 @@ export function HistoryScreen({ view, setView }: Props) {
             className="btn"
             data-key="history-clear"
             onClick={() => {
-              setView({ search: "", agent: "all", outcome: "all" });
+              setView({ ...view, search: "", agent: "all", outcome: "all" });
               setTimeout(() => focusKey("search"));
             }}
           >

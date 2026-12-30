@@ -24,6 +24,7 @@ import type {
 } from "../shared/types.ts";
 import { ArchitectSession } from "./architect.ts";
 import type { ArchitectSessionOptions } from "./architect.ts";
+import { ChatTitle } from "./chat-title.ts";
 import { Nudges } from "./nudges.ts";
 import { listLocalModels } from "./ollama.ts";
 import { safeMessage } from "./validate.ts";
@@ -36,6 +37,7 @@ interface ActiveProject {
   team: Team;
   architect: ArchitectSession;
   nudges: Nudges;
+  chatTitle: ChatTitle;
   discovery: Discovery;
   unsubs: Array<() => void>;
 }
@@ -159,6 +161,8 @@ export class Session {
     const board = new Board(engine);
     const team = new Team(engine);
     const info: OpenProject = { path: resolved, name: basename(resolved) || resolved };
+    // A title that cannot be saved is no reason to bother anyone.
+    const chatTitle = new ChatTitle((provider, id, title) => void engine.titleChat(provider, id, title).catch(() => {}));
 
     const architect = new ArchitectSession({
       engineHome: home,
@@ -168,7 +172,10 @@ export class Session {
       isWindowLive: this.events.isWindowLive,
       spawnPty: this.tools.spawnPty,
       onData: (chunk) => this.events.onArchitectData(chunk),
-      onState: (state) => this.events.onArchitectState(state),
+      onState: (state) => {
+        if (state.status === "off" || state.status === "ended") chatTitle.end(Date.now() / 1000);
+        this.events.onArchitectState(state);
+      },
     });
 
     const nudges = new Nudges(
@@ -177,7 +184,10 @@ export class Session {
     );
 
     const unsubs: Array<() => void> = [
-      board.onChange((state) => this.events.onBoardChange(state)),
+      board.onChange((state) => {
+        chatTitle.check(state.snapshot?.architect.chats ?? []);
+        this.events.onBoardChange(state);
+      }),
       board.onNudge((event) => {
         if (team.state.status === "running") nudges.add(event);
       }),
@@ -185,7 +195,7 @@ export class Session {
       team.onEvent((event) => this.events.onTeamEvent(event)),
     ];
 
-    const project = { info, engineHome: home, engine, board, team, architect, nudges, discovery, unsubs };
+    const project = { info, engineHome: home, engine, board, team, architect, nudges, chatTitle, discovery, unsubs };
     this.active = project;
     this.projects.add(resolved);
     await board.start();
@@ -252,9 +262,22 @@ export class Session {
     return this.active?.architect.state ?? { status: "off" };
   }
 
-  architectStart(size: { cols: number; rows: number }, goal?: string): ArchitectState {
+  /** `chatId` reopens a saved chat. Only one from the current list is accepted. */
+  architectStart(size: { cols: number; rows: number }, goal?: string, chatId?: string): ArchitectState {
     if (!this.active) return { status: "failed", message: "No project is open." };
-    return this.active.architect.start(size, goal);
+    const { architect, board, chatTitle } = this.active;
+    const chats = board.current.snapshot?.architect.chats;
+    let chat;
+    if (chatId !== undefined) {
+      chat = chats?.find((c) => c.id === chatId);
+      if (!chat) return architect.refuseChat("That chat is no longer in the list.");
+    }
+    chatTitle.drop();
+    const since = Date.now() / 1000;
+    const state = architect.start(size, goal, chat);
+    // With a goal the engine titles the chat itself.
+    if (state.status === "running" && !chat && !goal?.trim() && chats) chatTitle.begin(state.provider, since, chats);
+    return state;
   }
 
   architectStop(): ArchitectState {
@@ -263,8 +286,11 @@ export class Session {
   }
 
   async architectSendGoal(text: string): Promise<Result> {
-    if (!this.active) return { ok: false, code: CODE_NOT_RUN, message: "No project is open." };
-    return this.active.architect.sendGoal(text);
+    const active = this.active;
+    if (!active) return { ok: false, code: CODE_NOT_RUN, message: "No project is open." };
+    const result = await active.architect.sendGoal(text);
+    if (result.ok) active.chatTitle.goal(text, active.board.current.snapshot?.architect.chats ?? []);
+    return result;
   }
 
   architectHistory(): string {

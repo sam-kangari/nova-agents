@@ -3,6 +3,9 @@
 //   &state=normal|empty|lost|busy|quit|welcome
 //   &theme=light|dark
 // Also &task=T-0012&tab=changes and &arch=off|running|ended|failed.
+// Saved chats: ?screen=history&show=chats opens the list, ?arch=off shows the
+// architect off with past chats, &chats=none empties the list and &chats=old
+// plays an engine that saves none.
 import type { Start } from "../app.tsx";
 import type { Tab } from "../context.ts";
 import { render } from "../render.tsx";
@@ -21,10 +24,11 @@ const start: Start = {
   newTask: screen === "new",
   task: screen === "task" ? query.get("task") ?? "T-0011" : undefined,
   tab: pick<Tab>("tab", ["brief", "log", "changes", "result", "history"]),
+  show: pick("show", ["chats"]),
 };
 
 const fake = createFake(screen === "welcome" ? "welcome" : state,
-  pick("arch", ["off", "running", "ended", "failed"]));
+  pick("arch", ["off", "running", "ended", "failed"]), pick("chats", ["none", "old"]));
 if (query.has("nudges")) {
   fake.nudge("codex", "T-0011 is ready for review. All 48 tests pass and the diff is small.");
   fake.nudge("gemini", "Should the checkout error message also mention expired cards?");
