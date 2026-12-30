@@ -20,6 +20,7 @@
 }
 .nudge-more {
   color: var(--text-2);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .nudges .btn {

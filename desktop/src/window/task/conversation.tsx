@@ -67,10 +67,19 @@ function Speaker({ from }: { from: string }) {
   return from ? <Who id={from} agents={snapshot.agents} /> : <strong>Someone</strong>;
 }
 
-function Bubble({ from, tag, ts, children }: { from: string; tag?: ReactNode; ts?: number; children: ReactNode }) {
+type TurnKind = "brief" | "run" | "result" | "message";
+
+function Bubble({ from, kind, tone, tag, ts, children }: {
+  from: string;
+  kind: TurnKind;
+  tone?: string;
+  tag?: ReactNode;
+  ts?: number;
+  children: ReactNode;
+}) {
   const mine = from === "user" || from === "you";
   return (
-    <li className={`turn ${mine ? "mine" : "theirs"}`}>
+    <li className={`turn ${mine ? "mine" : "theirs"} is-${kind}${tone ? ` tone-${tone}` : ""}`}>
       <div className="bubble">
         <p className="turn-head"><Speaker from={from} />{tag}{ts !== undefined && <When ts={ts} />}</p>
         {children}
@@ -94,14 +103,14 @@ function Turn({ entry }: { entry: Entry }) {
   if (entry.kind === "run") return <Run run={entry} />;
   if (entry.kind === "result") {
     return (
-      <Bubble from={entry.from} tag={<Tag icon="result">Result</Tag>} ts={entry.ts}>
+      <Bubble from={entry.from} kind="result" tag={<Tag icon="result">Result</Tag>} ts={entry.ts}>
         <Handed text={entry.text} />
       </Bubble>
     );
   }
   if (entry.kind === "message") {
     return (
-      <Bubble from={entry.from} tag={<Tag tone={LABELS[entry.label][0]} icon={LABELS[entry.label][1]}>{entry.label}</Tag>} ts={entry.ts}>
+      <Bubble from={entry.from} kind="message" tag={<Tag tone={LABELS[entry.label][0]} icon={LABELS[entry.label][1]}>{entry.label}</Tag>} ts={entry.ts}>
         <p className="wrap pre">{entry.text}</p>
       </Bubble>
     );
@@ -117,7 +126,7 @@ function Brief({ from, ts, text }: { from: string; ts: number; text: string }) {
   const [all, setAll] = useState(false);
   const long = text.length > 220 || text.split("\n").length > 4;
   return (
-    <Bubble from={from} tag={<Tag icon="brief">Brief</Tag>} ts={ts}>
+    <Bubble from={from} kind="brief" tag={<Tag icon="brief">Brief</Tag>} ts={ts}>
       {text
         ? <p id="brief-text" className={`wrap pre${long && !all ? " clamp4" : ""}`}>{text}</p>
         : <p className="muted">No description.</p>}
@@ -144,7 +153,7 @@ function Run({ run }: { run: RunEntry }) {
     : OUTCOMES[run.outcome ?? ""] ?? ["No outcome recorded", "", "info"];
   const tag = <Tag tone={tone} icon={icon} motion={run.live && !stale ? "loop" : undefined}>{outcome}</Tag>;
   return (
-    <Bubble from={run.agent} tag={tag} ts={run.finished ?? run.started}>
+    <Bubble from={run.agent} kind="run" tone={tone} tag={tag} ts={run.finished ?? run.started}>
       <p className="turn-facts">
         <span>Run {run.number}</span>
         <span className="wrap">{run.model ?? "Default model"}{run.effort && `, ${run.effort} effort`}</span>

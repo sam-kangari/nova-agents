@@ -15,6 +15,7 @@ export class ErrorScreen extends Component<{ children: ReactNode }, { message: s
     return (
       <div className="loading drag" role="alert">
         <div className="stack error-screen">
+          <span className="empty-emblem"><Icon name="warning" size={26} /></span>
           <h1>This screen could not be shown</h1>
           <p className="wrap">The team and the architect are not affected. Load the window again to go on.</p>
           <p className="wrap mono">{this.state.message}</p>

@@ -63,6 +63,8 @@
   --scrim: light-dark(rgb(23 28 42 / 0.34), rgb(0 0 0 / 0.55));
   --shadow: light-dark(0 12px 36px rgb(23 28 42 / 0.2), 0 12px 36px rgb(0 0 0 / 0.55));
   --shadow-small: light-dark(0 1px 2px rgb(23 28 42 / 0.1), 0 1px 2px rgb(0 0 0 / 0.4));
+  /* subtle lift for interactive cards and rows on hover */
+  --shadow-hover: light-dark(0 3px 10px rgb(23 28 42 / 0.12), 0 4px 14px rgb(0 0 0 / 0.48));
 
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

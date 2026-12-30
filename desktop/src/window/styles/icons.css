@@ -12,10 +12,10 @@
 .icon > path { transform-box: view-box; transform-origin: 12px 12px; }
 
 @media (prefers-reduced-motion: no-preference) {
-  :where(.btn, .nav, .project, .stage, .seg button, .tabs button, .chip, .menu button, .card-more, .recent, .next):where(:hover, :focus-visible):where(:not(:disabled)) .icon {
+  :where(.btn, .nav, .project, .stage, .seg button, .tabs button, .chip, .menu button, .card-more, .recent, .other-chat, .need, .next):where(:hover, :focus-visible):where(:not(:disabled)) .icon {
     animation: var(--self, none) var(--time, 260ms) ease-out;
   }
-  :where(.btn, .nav, .project, .stage, .seg button, .tabs button, .chip, .menu button, .card-more, .recent, .next):where(:hover, :focus-visible):where(:not(:disabled)) .icon > path {
+  :where(.btn, .nav, .project, .stage, .seg button, .tabs button, .chip, .menu button, .card-more, .recent, .other-chat, .need, .next):where(:hover, :focus-visible):where(:not(:disabled)) .icon > path {
     animation: var(--hover, none) var(--time, 260ms) ease-out;
   }
   .icon.m-once { animation: var(--once-self, var(--self, none)) 420ms ease-out; }

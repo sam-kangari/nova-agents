@@ -166,7 +166,7 @@ export function HistoryScreen({ view, setView }: Props) {
         <ChatList chats={chats} />
       ) : totalPast === 0 ? (
         <div className="blank">
-          <Icon name="history" size={44} />
+          <span className="empty-emblem"><Icon name="history" size={26} /></span>
           <h2>No past tasks yet</h2>
           <p className="muted">Finished, failed and cancelled tasks appear here, newest first.</p>
           <button type="button" className="btn primary" data-key="history-go-board" onClick={() => shell.go("board")}>
@@ -175,7 +175,7 @@ export function HistoryScreen({ view, setView }: Props) {
         </div>
       ) : groups.length === 0 ? (
         <div className="blank">
-          <Icon name="search" size={44} />
+          <span className="empty-emblem"><Icon name="search" size={26} /></span>
           <h2>No matching tasks</h2>
           <p className="muted">Nothing in your history matches the current search or filters.</p>
           <button

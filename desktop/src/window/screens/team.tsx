@@ -111,7 +111,9 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
   const currentNudge = waitingNudges[0] ?? null;
   const problem = reopenProblem(state);
   // After a chat that did not open, only a new one is offered: it is still first in the list.
-  const lastChat = problem ? null : chatList(snapshot.architect)?.[0] ?? null;
+  const chats = problem ? null : chatList(snapshot.architect);
+  const lastChat = chats?.[0] ?? null;
+  const otherChats = chats ? chats.slice(1, 4) : [];
   const moreNudges = Math.max(0, waitingNudges.length - 1);
 
   useEffect(() => {
@@ -311,30 +313,16 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
         {elsewhere ? (
           <Cover icon="terminal" title="The architect is open in your terminal" text="Talk to it there." />
         ) : (!state || state.status === "off") && (
-          <Cover icon="architect" title="The architect’s own command line runs here"
-            text={snapshot.tasks.length
-              ? "It plans the work, hands out tasks and checks them."
-              : "Type a goal below. The architect splits it into tasks for the agents."}>
-            {lastChat ? (
-              <>
-                <div className="chat-start">
-                  <button type="button" className="btn primary" data-key="arch-start" aria-describedby="last-chat"
-                    disabled={!state || busy} onClick={() => void launch(goal.trim(), lastChat.id)}>
-                    <Icon name="continue" size={14} />{busy ? "Starting..." : "Continue last chat"}
-                  </button>
-                  <button type="button" className="btn" data-key="arch-new" disabled={!state || busy}
-                    onClick={() => void launch("")}>
-                    <Icon name="newchat" size={14} />New chat
-                  </button>
-                </div>
-                <p id="last-chat" className="muted last-chat"><LastChat chat={lastChat} /></p>
-              </>
-            ) : (
-              <button type="button" className="btn primary" data-key="arch-start" disabled={!state || busy} onClick={() => void start()}>
-                <Icon name="power" size={14} />{busy ? "Starting..." : "Start architect"}
-              </button>
-            )}
-          </Cover>
+          <ArchitectStart
+            hasTasks={snapshot.tasks.length > 0}
+            lastChat={lastChat}
+            otherChats={otherChats}
+            disabled={!state || busy}
+            busy={busy}
+            onContinue={(id) => void launch(goal.trim(), id)}
+            onNew={() => void launch("")}
+            onStart={() => void start()}
+          />
         )}
       </div>
       {!elsewhere && (state?.status === "ended" || state?.status === "failed") && (
@@ -415,6 +403,120 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
   );
 }
 
+const ARCH_STEPS: readonly [string, string][] = [
+  ["Type a goal below", "Describe what you want built, changed or fixed."],
+  ["The architect plans it", "It breaks the goal into clear tasks for the agents."],
+  ["Review and approve", "Watch the team work, then check each result."],
+];
+
+/** Start view inside the architect pane when no session is running. */
+function ArchitectStart({
+  hasTasks,
+  lastChat,
+  otherChats,
+  disabled,
+  busy,
+  onContinue,
+  onNew,
+  onStart,
+}: {
+  hasTasks: boolean;
+  lastChat: ArchitectChat | null;
+  otherChats: readonly ArchitectChat[];
+  disabled: boolean;
+  busy: boolean;
+  onContinue: (id: string) => void;
+  onNew: () => void;
+  onStart: () => void;
+}) {
+  const now = useNow();
+  const subtitle = hasTasks
+    ? "It plans the work, hands out tasks and checks them."
+    : "Type a goal below. The architect splits it into tasks for the agents.";
+  return (
+    <div className="term-center">
+      <div className="arch-start">
+        <div className="arch-start-head">
+          <span className="empty-emblem accent"><Icon name="architect" size={24} /></span>
+          <div className="grow">
+            <h3>The architect’s own command line runs here</h3>
+            <p className="muted">{subtitle}</p>
+          </div>
+        </div>
+        {lastChat ? (
+          <>
+            <div className="last-chat-card">
+              <div className="last-chat-main">
+                <span className="chat-card-icon"><Icon name="chat" size={18} /></span>
+                <div id="last-chat" className="last-chat-copy">
+                  <span className="last-chat-kicker">Last chat</span>
+                  <span className="last-chat-title clip" title={chatTitle(lastChat)}>{chatTitle(lastChat)}</span>
+                  <p className="muted last-chat">
+                    <span className="cli-tag">{lastChat.provider}</span>
+                    <span className="time">used {ago(lastChat.last, now)}</span>
+                  </p>
+                </div>
+              </div>
+              <div className="chat-start">
+                <button type="button" className="btn primary" data-key="arch-start" aria-describedby="last-chat"
+                  disabled={disabled} onClick={() => onContinue(lastChat.id)}>
+                  <Icon name="continue" size={14} />{busy ? "Starting..." : "Continue last chat"}
+                </button>
+                <button type="button" className="btn" data-key="arch-new" disabled={disabled} onClick={onNew}>
+                  <Icon name="newchat" size={14} />New chat
+                </button>
+              </div>
+            </div>
+            {otherChats.length > 0 && (
+              <div className="other-chats">
+                <p className="other-chats-head">Other recent chats</p>
+                <ul>
+                  {otherChats.map((chat) => {
+                    const title = chatTitle(chat);
+                    return (
+                      <li key={chat.id}>
+                        <button type="button" className="other-chat" data-key={`arch-chat-${chat.id}`}
+                          disabled={disabled} onClick={() => onContinue(chat.id)}>
+                          <Icon name="chat" size={14} />
+                          <span className="other-chat-title clip" title={title}>{title}</span>
+                          <span className="other-chat-meta">
+                            <span className="cli-tag">{chat.provider}</span>
+                            <span className="time">{ago(chat.last, now)}</span>
+                          </span>
+                          <span className="other-chat-go"><Icon name="continue" size={13} /></span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="arch-steps-card">
+            <ol className="arch-steps">
+              {ARCH_STEPS.map(([stepTitle, stepText], i) => (
+                <li key={stepTitle}>
+                  <span className="num" aria-hidden="true">{i + 1}</span>
+                  <span>
+                    <strong>{stepTitle}</strong>
+                    <span className="hint block">{stepText}</span>
+                  </span>
+                </li>
+              ))}
+            </ol>
+            <div className="arch-steps-actions">
+              <button type="button" className="btn primary" data-key="arch-start" disabled={disabled} onClick={onStart}>
+                <Icon name="power" size={14} />{busy ? "Starting..." : "Start architect"}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** Which chat "Continue last chat" opens. */
 function LastChat({ chat }: { chat: ArchitectChat }) {
   const now = useNow();
@@ -422,7 +524,8 @@ function LastChat({ chat }: { chat: ArchitectChat }) {
   return (
     <>
       <span className="clip" title={title}>{title}</span>
-      <span>{chat.provider}, used {ago(chat.last, now)}</span>
+      <span className="cli-tag">{chat.provider}</span>
+      <span className="time">used {ago(chat.last, now)}</span>
     </>
   );
 }
@@ -430,7 +533,7 @@ function LastChat({ chat }: { chat: ArchitectChat }) {
 function Cover({ icon, title, text, children }: { icon: IconName; title: string; text: string; children?: React.ReactNode }) {
   return (
     <div className="term-center">
-      <Icon name={icon} size={30} />
+      <span className="empty-emblem"><Icon name={icon} size={26} /></span>
       <p className="term-big">{title}</p>
       <p className="muted">{text}</p>
       {children}

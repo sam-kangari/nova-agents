@@ -77,7 +77,7 @@ export function Footer({ task, mode }: { task: Task; mode: DrawerMode }) {
     right = edit;
   } else if (task.status === "blocked" || task.status === "failed") {
     left = cancel;
-    right = [task.status === "failed" && goOn("big"), edit, requeue("primary big", "r")];
+    right = [task.status === "failed" && goOn(""), edit, requeue("primary big", "r")];
   } else {
     left = button("act-remove", "Remove", "trash", "danger", () => void actions.remove(task));
     right = [goOn(""), edit, requeue("")];

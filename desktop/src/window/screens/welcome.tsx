@@ -115,7 +115,9 @@ export function Welcome({ bridge, onOpened }: { bridge: Bridge; onOpened: () => 
               </div>
             )}
             <h3>Recent</h3>
-            {recent && !recent.length && <p className="hint">Nothing yet. Choose a folder to begin.</p>}
+            {recent && !recent.length && (
+              <p className="empty-note"><Icon name="folder" size={16} />Nothing yet. Choose a folder to begin.</p>
+            )}
             <ul>
               {recent?.map((project) => (
                 <li key={project.path} className="recent-row">

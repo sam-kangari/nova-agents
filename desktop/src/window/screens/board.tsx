@@ -309,14 +309,14 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
       </p>
       {empty ? (
         <div className="blank">
-          <Brand size={48} />
+          <span className="empty-emblem"><Brand size={30} /></span>
           <h2>No tasks yet</h2>
           <p className="muted">Give the architect a goal and it fills this board. You can also add one task yourself.</p>
           <div className="row">
-            <button type="button" className="btn primary big" data-key="go-goal" onClick={onGiveGoal}>
+            <button type="button" className="btn primary" data-key="go-goal" onClick={onGiveGoal}>
               <Icon name="send" />Give a goal
             </button>
-            <button type="button" className="btn big" data-key="blank-new" onClick={shell.newTask}>
+            <button type="button" className="btn" data-key="blank-new" onClick={shell.newTask}>
               <Icon name="plus" />New task
             </button>
           </div>
@@ -363,12 +363,12 @@ function Card(props: CardProps) {
       <button type="button" className="card-open" data-key={`card-${task.id}`} onClick={props.onOpen} onKeyDown={props.onKeys}
         aria-describedby={draggable ? "board-help" : undefined}
         aria-keyshortcuts={task.status === "review" ? "a r" : stuck ? "r" : undefined}>
-        <span className="card-top">
+        <span className="card-title">{task.title}</span>
+        <span className="card-facts">
           <span className="card-id">{task.status === "queued" ? `${props.position}. ${task.id}` : task.id}</span>
           {(stuck || task.status === "cancelled") && <Pill status={task.status} />}
           {task.priority === 1 && <span className="priority" title="High priority"><Icon name="priority" size={13} />High</span>}
         </span>
-        <span className="card-title">{task.title}</span>
         <span className="card-who"><Who id={task.to} agents={snapshot.agents} /><span className="muted effort"><Icon name={`effort-${task.effort}`} size={13} />{task.effort}</span></span>
         <CardNote task={task} />
       </button>

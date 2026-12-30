@@ -30,14 +30,14 @@ export function AgentsScreen() {
 
   return (
     <div className="screen">
-      <div className="toolbar drag">
+      <div className="toolbar drag agents-toolbar">
         <div>
           <h1>Agents and models</h1>
           <p className="muted">Turn agents on or off, and pick the model for each effort level.</p>
         </div>
         <span className="grow" />
         {full && <span className="hint">8 agents is the most.</span>}
-        <button type="button" className="btn" data-key="add-local" aria-expanded={adding} disabled={!canWrite || full}
+        <button type="button" className={`btn${adding ? "" : " primary"}`} data-key="add-local" aria-expanded={adding} disabled={!canWrite || full}
           onClick={() => setAdding(!adding)}>
           <Icon name="plus" size={14} />Add local model
         </button>

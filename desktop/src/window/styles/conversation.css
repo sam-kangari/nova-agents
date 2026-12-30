@@ -1,38 +1,139 @@
-/* The Conversation tab of the task panel. */
+/* The Conversation tab of the task panel.
+   Runs are structured work cards, messages are speech bubbles, and small events are quiet timeline dividers. */
 .convo { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
 .turn { display: flex; min-width: 0; }
 .turn.mine { justify-content: flex-end; }
-.turn.quiet { justify-content: center; text-align: center; color: var(--text-2); font-size: var(--fs-s); }
+
+/* Small events: centered divider pill framed by subtle hairlines. */
+.turn.quiet {
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  text-align: center;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  padding: var(--s1) 0;
+}
+.turn.quiet::before,
+.turn.quiet::after {
+  content: "";
+  flex: 1;
+  min-width: var(--s3);
+  height: 1px;
+  background: var(--line);
+}
+.turn.quiet > p {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
 .turn.quiet .turn-when::before { content: "\00b7" / ""; margin-right: var(--s1); }
 
+/* Shared bubble foundation */
 .bubble {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--s1);
+  gap: var(--s2);
   justify-items: start;
   min-width: 0;
-  max-width: 88%;
+  max-width: 86%;
   padding: var(--s2) var(--s3);
   border: 1px solid var(--line);
   border-radius: var(--r2);
   background: var(--surface-2);
   overflow-wrap: anywhere;
 }
-.turn.theirs .bubble { border-bottom-left-radius: 2px; }
-.turn.mine .bubble { border-bottom-right-radius: 2px; border-color: var(--accent); background: var(--accent-soft); }
 .bubble > * { max-width: 100%; }
 
-.turn-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
-.turn-when { color: var(--text-2); font-size: var(--fs-xs); white-space: nowrap; }
-.turn-facts { display: flex; flex-wrap: wrap; column-gap: var(--s3); color: var(--text-2); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+/* Messages: speech bubbles, right-aligned for you, left-aligned for agents. */
+.turn.is-message.theirs .bubble {
+  border-radius: var(--r3) var(--r3) var(--r3) 4px;
+  background: var(--surface-2);
+}
+.turn.is-message.mine .bubble {
+  border-radius: var(--r3) var(--r3) 4px var(--r3);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--accent-soft);
+}
+
+/* Brief: calm full-width document header at the start of the thread. */
+.turn.is-brief { justify-content: stretch; }
+.turn.is-brief .bubble {
+  width: 100%;
+  max-width: 100%;
+  padding: var(--s3);
+  border-radius: var(--r2);
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+
+/* Runs and standalone results: full-width elevated work cards with outcome accent edge. */
+.turn.is-run,
+.turn.is-result { justify-content: stretch; }
+.turn.is-run .bubble,
+.turn.is-result .bubble {
+  width: 100%;
+  max-width: 100%;
+  padding: var(--s3);
+  border-radius: var(--r2);
+  border-color: var(--line);
+  border-left: 3px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-small);
+}
+.turn.is-run.tone-run-tone .bubble { border-left-color: var(--run); }
+.turn.is-run.tone-turn-tone .bubble { border-left-color: var(--turn-line); }
+.turn.is-run.tone-ok-tone .bubble { border-left-color: var(--ok); }
+.turn.is-run.tone-bad-tone .bubble { border-left-color: var(--danger); }
+
+.turn-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
+  width: 100%;
+}
+.turn-when {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.turn.is-run .turn-when,
+.turn.is-result .turn-when,
+.turn.is-brief .turn-when {
+  margin-left: auto;
+}
+.turn-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
+  width: 100%;
+  padding: 5px var(--s2);
+  border-radius: var(--r1);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-s);
+  font-variant-numeric: tabular-nums;
+}
+.turn-facts > span:first-child { font-weight: 600; color: var(--text); }
+.turn-facts > span + span::before {
+  content: "\00b7" / "";
+  margin-right: var(--s2);
+  color: var(--line-strong);
+}
 
 .tag {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 0 7px 0 5px;
-  border: 1px solid var(--line-strong);
+  padding: 1px 7px 1px 5px;
+  border: 1px solid var(--line);
   border-radius: 20px;
+  background: var(--surface);
   color: var(--text-2);
   font-size: var(--fs-xs);
   font-weight: 700;
@@ -42,11 +143,11 @@
 .tag.ok-tone { border-color: transparent; background: var(--ok-soft); color: var(--ok); }
 .tag.bad-tone { border-color: transparent; background: var(--danger-soft); color: var(--danger); }
 .tag.run-tone { border-color: transparent; background: var(--run-soft); color: var(--run); }
-.tag.accent-tone { border-color: var(--accent); color: var(--accent); }
+.tag.accent-tone { border-color: var(--accent); background: var(--surface); color: var(--accent); }
 
 .clamp4 { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 
-.turn-more { min-width: 0; width: 100%; }
+.turn-more { min-width: 0; width: 100%; padding-top: var(--s1); border-top: 1px solid var(--line); }
 .turn-more[open] > summary { margin-bottom: var(--s2); }
 .turn-more > :not(summary) + * { margin-top: var(--s2); }
 .turn-more .result { grid-template-columns: 90px minmax(0, 1fr); }
@@ -61,8 +162,9 @@
   gap: var(--s2);
   margin: auto calc(-1 * var(--s5)) calc(-1 * var(--s4));
   padding: var(--s3) var(--s5);
-  border-top: 1px solid var(--line-strong);
+  border-top: 1px solid var(--line);
   background: var(--surface);
+  box-shadow: var(--shadow-small);
 }
 /* Keeps what the keyboard moves to out from under the message box. */
 .tab-panel:has(> .composer) { scroll-padding-bottom: 210px; }

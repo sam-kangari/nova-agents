@@ -231,18 +231,20 @@ function Alert({ spec, onClose }: { spec: AlertSpec; onClose: () => void }) {
       initialFocus={`[data-key="alert-${focused}"]`}
       onClose={() => finish(spec.onCancel)}
     >
-      <div className="alert-body">
-        <h2 id="alert-title">{spec.title}</h2>
+      <div className="dialog-head">
+        <h2 id="alert-title" className="grow">{spec.title}</h2>
+      </div>
+      <div className="dialog-body alert-body">
         <p id="alert-text" className="wrap">{spec.text}</p>
         {spec.list}
-        <div className="alert-actions">
-          {spec.actions.map((action, i) => (
-            <button type="button" key={action.label} className={`btn ${action.cls ?? ""}`} data-key={`alert-${i}`}
-              onClick={() => finish(action.run)}>
-              {action.label}
-            </button>
-          ))}
-        </div>
+      </div>
+      <div className="dialog-foot">
+        {spec.actions.map((action, i) => (
+          <button type="button" key={action.label} className={`btn ${action.cls ?? ""}`} data-key={`alert-${i}`}
+            onClick={() => finish(action.run)}>
+            {action.label}
+          </button>
+        ))}
       </div>
     </Modal>
   );
