@@ -30,15 +30,26 @@
   --run-soft: light-dark(#dcedf9, #112f45);
 
   --agent-codex: light-dark(#0a636b, #5fd0d8);
-  --agent-gemini: light-dark(#773590, #d79bea);
-  --agent-sonnet: light-dark(#a22f54, #ff9ab5);
+  --agent-gemini: light-dark(#2257c0, #7fb0ff);
+  --agent-sonnet: light-dark(#9a4527, #f0a285);
   --agent-local: light-dark(#515e18, #c3d46c);
   --agent-any: light-dark(#535b6e, #b4bac9);
-  --agent-extra1: light-dark(#8a4a0b, #f2b277);
-  --agent-extra2: light-dark(#1b5c9e, #8fbdf7);
+  --agent-extra1: light-dark(#a22f54, #ff9ab5);
+  --agent-extra2: light-dark(#773590, #d79bea);
   --agent-extra3: light-dark(#5546ab, #bdb1fa);
   --agent-extra4: light-dark(#3f6650, #a6cfb5);
   --on-agent: light-dark(#ffffff, #101216);
+
+  /* the three official logos, at least 3 to 1 on every surface; the light theme
+     takes a slightly deeper Claude orange and Gemini blue to get there */
+  --logo-openai: light-dark(#1a2030, #eceef4);
+  --logo-gemini: light-dark(#2a74e0, #4893fc);
+  --logo-claude: light-dark(#c4603f, #d97757);
+
+  /* the app's own logo keeps its colours */
+  --brand-codex: light-dark(#0a636b, #5fd0d8);
+  --brand-gemini: light-dark(#773590, #d79bea);
+  --brand-sonnet: light-dark(#a22f54, #ff9ab5);
 
   /* the terminal's sixteen colours, readable on --surface-2 */
   --term-black: light-dark(#1a2030, #4a5160);

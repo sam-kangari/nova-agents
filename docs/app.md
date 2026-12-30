@@ -188,3 +188,7 @@ Only one team runner can own a project at a time. If `nova-agents` is running in
   sudo apt remove nova-agents-app
   ```
 - Removing the app does not delete your projects or `.orchestra` folders. To remove `.orchestra` from one project, delete that project's `.orchestra` directory.
+
+## Names and logos
+
+The OpenAI, Gemini and Claude names and logos belong to their owners. Nova Agents is independent and not affiliated with them.

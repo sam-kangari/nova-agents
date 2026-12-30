@@ -7,3 +7,6 @@
 .icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: var(--s2); }
 .icon-cell { display: grid; justify-items: start; gap: var(--s1); width: 100%; height: 100%; padding: var(--s2) var(--s3); white-space: normal; text-align: left; }
 .sizes { display: flex; align-items: center; gap: var(--s3); min-height: 44px; }
+.logo-themes { display: flex; flex-wrap: wrap; gap: var(--s3); }
+.logo-theme { display: grid; gap: var(--s2); flex: 1; min-width: 300px; padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r2); background: var(--surface); color: var(--text); }
+.logo-surface { display: grid; gap: var(--s2); padding: var(--s3); border-radius: var(--r1); }

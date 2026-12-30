@@ -61,6 +61,18 @@ test("all text and surface token pairs meet at least 4.5 to 1 contrast in light 
   }
 });
 
+test("the logos meet 3 to 1 on every surface they sit on, in light and dark", () => {
+  const themes = parseTokens(tokensCss);
+  for (const [theme, tokens] of Object.entries(themes)) {
+    for (const logo of ["logo-openai", "logo-gemini", "logo-claude"]) {
+      for (const surface of ["bg", "rail", "surface", "surface-2", "accent-soft"]) {
+        const ratio = contrast(tokens[logo]!, tokens[surface]!);
+        assert.ok(ratio >= 3, `${theme} contrast too low for ${logo} on ${surface}: ${ratio.toFixed(2)}`);
+      }
+    }
+  }
+});
+
 test("stylesheets outside tokens.css use only design tokens for colours", () => {
   const files = readdirSync(stylesDir).filter((f) => f.endsWith(".css") && f !== "tokens.css");
   for (const file of files) {

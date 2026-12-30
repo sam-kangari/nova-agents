@@ -2,7 +2,7 @@
 import type { ArchitectChat } from "../../shared/types.ts";
 import { focusKey } from "../components/focus.ts";
 import { useNow } from "../components/hooks.ts";
-import { Icon } from "../components/icons.tsx";
+import { CliLogo, Icon } from "../components/icons.tsx";
 import { useOverlays } from "../components/overlays.tsx";
 import { useCalls, useShell } from "../context.ts";
 import { chatTitle } from "../lib/chats.ts";
@@ -79,7 +79,7 @@ export function ChatList({ chats }: { chats: ArchitectChat[] }) {
                     {open && <span className="tag run-tone">Open now</span>}
                   </span>
                   <span className="chat-meta" id={about}>
-                    <span className="cli-tag">{chat.provider}</span>
+                    <span className="cli-tag"><CliLogo cli={chat.provider} />{chat.provider}</span>
                     <span className="time">used {ago(chat.last, now)}</span>
                   </span>
                 </div>

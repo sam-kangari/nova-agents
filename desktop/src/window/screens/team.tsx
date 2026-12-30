@@ -4,7 +4,7 @@ import type { FormEvent } from "react";
 import type { Agent, ArchitectChat, ArchitectState } from "../../shared/types.ts";
 import { focusKey } from "../components/focus.ts";
 import { errorText, useNow, useNudges } from "../components/hooks.ts";
-import { Bars, Icon, Mark, Pill } from "../components/icons.tsx";
+import { Bars, CliLogo, Icon, Mark, Pill } from "../components/icons.tsx";
 import type { IconName } from "../components/icons.tsx";
 import { useMotion } from "../components/motion.ts";
 import { useOverlays } from "../components/overlays.tsx";
@@ -287,7 +287,7 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
       <div className="term-bar">
         <Icon name="architect" />
         <h2 id="arch-title">Architect</h2>
-        <span className="muted">{provider}</span>
+        <span className="arch-cli muted"><CliLogo cli={provider} size={14} />{provider}</span>
         <span className="grow" />
         {running && note && (
           <span className="arch-note clip" title={note}>
@@ -452,7 +452,7 @@ function ArchitectStart({
                   <span className="last-chat-kicker">Last chat</span>
                   <span className="last-chat-title clip" title={chatTitle(lastChat)}>{chatTitle(lastChat)}</span>
                   <p className="muted last-chat">
-                    <span className="cli-tag">{lastChat.provider}</span>
+                    <span className="cli-tag"><CliLogo cli={lastChat.provider} />{lastChat.provider}</span>
                     <span className="time">used {ago(lastChat.last, now)}</span>
                   </p>
                 </div>
@@ -480,7 +480,7 @@ function ArchitectStart({
                           <Icon name="chat" size={14} />
                           <span className="other-chat-title clip" title={title}>{title}</span>
                           <span className="other-chat-meta">
-                            <span className="cli-tag">{chat.provider}</span>
+                            <span className="cli-tag"><CliLogo cli={chat.provider} />{chat.provider}</span>
                             <span className="time">{ago(chat.last, now)}</span>
                           </span>
                           <span className="other-chat-go"><Icon name="continue" size={13} /></span>
@@ -524,7 +524,7 @@ function LastChat({ chat }: { chat: ArchitectChat }) {
   return (
     <>
       <span className="clip" title={title}>{title}</span>
-      <span className="cli-tag">{chat.provider}</span>
+      <span className="cli-tag"><CliLogo cli={chat.provider} />{chat.provider}</span>
       <span className="time">used {ago(chat.last, now)}</span>
     </>
   );

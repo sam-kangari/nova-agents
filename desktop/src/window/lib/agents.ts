@@ -1,5 +1,6 @@
 // How each agent looks, which can run in this app, and which models to offer.
 import type { Agent, Snapshot } from "../../shared/types.ts";
+import type { LogoName } from "./logos.ts";
 
 export type Shape = "square" | "diamond" | "circle" | "triangle" | "hexagon" | "pentagon" | "wedge" | "cross" | "arch";
 
@@ -33,6 +34,17 @@ export function lookOf(id: string, agents: readonly Agent[]): Look {
   const at = agents.filter((a) => !BUILTIN[a.id]).findIndex((a) => a.id === id);
   if (at < 0) return { tone: "any", shape: "circle", letter };
   return { ...ADDED[at % ADDED.length]!, letter };
+}
+
+/** What an agent runs on, for those with a logo of their own. Others keep a letter. */
+const LOGO_OF_TYPE: Partial<Record<Agent["type"], LogoName>> = { codex: "openai", gemini: "gemini", claude: "claude" };
+const BUILTIN_TYPE: Record<string, Agent["type"]> = { codex: "codex", gemini: "gemini", sonnet: "claude" };
+
+export const logoOfType = (type: Agent["type"] | undefined): LogoName | undefined => type && LOGO_OF_TYPE[type];
+
+export function logoOf(id: string, agents: readonly Agent[]): LogoName | undefined {
+  if (id === "any") return undefined;
+  return logoOfType(agents.find((a) => a.id === id)?.type ?? BUILTIN_TYPE[id]);
 }
 
 export const agentName = (id: string): string => (id === "any" ? "Any agent" : id);

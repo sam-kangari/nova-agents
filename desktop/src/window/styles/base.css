@@ -222,7 +222,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .pill.blocked, .pill.failed { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
 .pill.done { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
 
-/* agent mark: colour, shape and letter together */
+/* agent mark: the logo of what it runs on, or colour, shape and letter together */
 .mark { --c: var(--agent-any); display: inline-block; vertical-align: middle; }
 .mark .shape { fill: var(--c); }
 .mark text { fill: var(--on-agent); font: 700 12px var(--font); }
@@ -235,6 +235,9 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .a-extra3 { --c: var(--agent-extra3); }
 .a-extra4 { --c: var(--agent-extra4); }
 .a-any { --c: var(--agent-any); }
+.logo-openai { fill: var(--logo-openai); }
+.logo-gemini { fill: var(--logo-gemini); }
+.logo-claude { fill: var(--logo-claude); }
 .who { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; white-space: nowrap; }
 
 /* dialogs */

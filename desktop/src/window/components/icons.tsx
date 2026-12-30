@@ -1,10 +1,12 @@
-// Icons, agent marks and state pills. State is always a shape or icon plus a word.
+// Icons, agent marks, logos and state pills. State is always a shape or icon plus a word.
 import type { ReactElement } from "react";
 import type { Agent, Status } from "../../shared/types.ts";
-import { agentName, lookOf } from "../lib/agents.ts";
+import { agentName, logoOf, logoOfType, lookOf } from "../lib/agents.ts";
 import type { Shape } from "../lib/agents.ts";
 import { ICON_PARTS } from "../lib/icons.ts";
 import type { IconName, IconPart } from "../lib/icons.ts";
+import { LOGOS } from "../lib/logos.ts";
+import type { LogoName } from "../lib/logos.ts";
 import { STATUS_WORDS } from "../lib/tasks.ts";
 
 export type { IconName };
@@ -37,7 +39,25 @@ const SHAPES: Record<Shape, { draw: ReactElement; y: number }> = {
   arch: { draw: <path className="shape" d="M2 23V11a10 10 0 0 1 20 0v12z" />, y: 17 },
 };
 
+/** Decoration only: the name always stands beside it in text. */
+export function Logo({ name, size = 20 }: { name: LogoName; size?: number }) {
+  const logo = LOGOS[name];
+  return (
+    <svg viewBox={logo.viewBox} width={size} height={size} aria-hidden="true" focusable="false" className={`mark logo-${name}`}>
+      <path d={logo.d} />
+    </svg>
+  );
+}
+
+/** The logo beside the name of a command line: codex, gemini or claude. */
+export function CliLogo({ cli, size = 12 }: { cli: Agent["type"]; size?: number }) {
+  const name = logoOfType(cli);
+  return name ? <Logo name={name} size={size} /> : null;
+}
+
 export function Mark({ id, agents, size = 20 }: { id: string; agents: readonly Agent[]; size?: number }) {
+  const logo = logoOf(id, agents);
+  if (logo) return <Logo name={logo} size={size} />;
   const look = lookOf(id, agents);
   const shape = SHAPES[look.shape];
   return (
@@ -64,9 +84,9 @@ export function Bars() {
 export function Brand({ size = 22 }: { size?: number }) {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" focusable="false">
-      <rect x="1.5" y="1.5" width="10" height="10" rx="2.5" fill="var(--agent-codex)" />
-      <path d="M17.5 0.8L23.2 6.5 17.5 12.2 11.8 6.5z" fill="var(--agent-gemini)" />
-      <circle cx="6.5" cy="17.5" r="5.2" fill="var(--agent-sonnet)" />
+      <rect x="1.5" y="1.5" width="10" height="10" rx="2.5" fill="var(--brand-codex)" />
+      <path d="M17.5 0.8L23.2 6.5 17.5 12.2 11.8 6.5z" fill="var(--brand-gemini)" />
+      <circle cx="6.5" cy="17.5" r="5.2" fill="var(--brand-sonnet)" />
       <path d="M13.5 13.5h9v9h-9z M15.5 18l2 2 3.5-4" fill="none" stroke="var(--text)" strokeWidth="1.6" />
     </svg>
   );

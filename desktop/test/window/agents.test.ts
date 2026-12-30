@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isClaudeWorker, lookOf, modelsFor, newAgentProblems } from "../../src/window/lib/agents.ts";
+import { isClaudeWorker, logoOf, logoOfType, lookOf, modelsFor, newAgentProblems } from "../../src/window/lib/agents.ts";
 import { agent, snapshotWith, task } from "./helpers.ts";
 
 const team = [agent("codex", { type: "codex" }), agent("gemini", { type: "gemini" }),
@@ -13,6 +13,21 @@ test("every agent on a full team has its own colour and shape", () => {
   assert.equal(new Set(looks.map((l) => l.shape)).size, looks.length);
   assert.deepEqual(lookOf("local", agents), { tone: "local", shape: "triangle", letter: "L" });
   assert.deepEqual(lookOf("gone", agents), { tone: "any", shape: "circle", letter: "G" });
+});
+
+test("an agent wears the logo of what it runs on", () => {
+  const agents = [...team, agent("reviewer", { type: "claude" }), agent("second", { type: "codex" }),
+    agent("flash", { type: "gemini" })];
+  const logos = agents.map((a) => logoOf(a.id, agents));
+  assert.deepEqual(logos, ["openai", "gemini", "claude", "claude", "openai", "gemini"]);
+  assert.deepEqual(["codex", "gemini", "sonnet"].map((id) => logoOf(id, [])), ["openai", "gemini", "claude"]);
+  assert.deepEqual((["codex", "gemini", "claude"] as const).map(logoOfType), ["openai", "gemini", "claude"]);
+});
+
+test("every other agent keeps its letter", () => {
+  const agents = [agent("llama", { type: "ollama" }), agent("studio", { type: "lmstudio" }),
+    agent("mine", { type: "custom" })];
+  for (const id of ["llama", "studio", "mine", "any", "gone"]) assert.equal(logoOf(id, agents), undefined, id);
 });
 
 test("a Claude worker is known by its type or its program", () => {

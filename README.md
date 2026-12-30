@@ -263,3 +263,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for test instructions, Python/Bash style 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The OpenAI, Gemini and Claude names and logos belong to their owners. Nova Agents is independent and not affiliated with them.

@@ -698,6 +698,7 @@ summary:hover { color: var(--accent-hover); }
 .toolbar.history-toolbar { padding-right: max(var(--s4), calc(100% - 1040px - var(--s4))); }
 .history-show { flex: none; margin-left: auto; }
 .history-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); flex-basis: 100%; min-width: 0; }
+.arch-cli { display: inline-flex; align-items: center; gap: 5px; }
 .chat-row { contain-intrinsic-size: auto 60px; }
 .chat-info { flex: 1; min-width: 0; display: grid; gap: 4px; padding: 10px var(--s3); }
 .chat-info .history-top { gap: var(--s2); }
@@ -706,6 +707,7 @@ summary:hover { color: var(--accent-hover); }
 .cli-tag {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 0 6px;
   border: 1px solid var(--line);
   border-radius: 4px;

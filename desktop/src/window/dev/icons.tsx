@@ -3,8 +3,10 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { Icon } from "../components/icons.tsx";
+import { Icon, Logo, Mark } from "../components/icons.tsx";
 import { ICON_PARTS } from "../lib/icons.ts";
+import { LOGOS } from "../lib/logos.ts";
+import type { LogoName } from "../lib/logos.ts";
 import type { IconName } from "../lib/icons.ts";
 import "../styles/tokens.css";
 import "../styles/base.css";
@@ -57,6 +59,41 @@ function Loop({ label, name }: { label: string; name: IconName }) {
   );
 }
 
+const LOGO_SIZES = [14, 16, 22, 30];
+const LOGO_NAMES = Object.keys(LOGOS) as LogoName[];
+const SURFACES = ["surface", "surface-2", "bg", "accent-soft"];
+
+/** Both themes side by side, on the surfaces the logos sit on. */
+function Logos() {
+  return (
+    <section aria-labelledby="logos-title">
+      <h2 id="logos-title">Logos</h2>
+      <p className="muted">14, 16, 22 and 30 px. Other agents keep their letter and shape.</p>
+      <div className="logo-themes">
+        {(["light", "dark"] as const).map((theme) => (
+          <div key={theme} className="logo-theme" style={{ colorScheme: theme }}>
+            <h3>{theme}</h3>
+            {SURFACES.map((surface) => (
+              <div key={surface} className="logo-surface" style={{ background: `var(--${surface})` }}>
+                <span className="mono">{surface}</span>
+                {LOGO_NAMES.map((name) => (
+                  <span key={name} className="sizes">
+                    {LOGO_SIZES.map((size) => <Logo key={size} name={name} size={size} />)}
+                    <span>{name}</span>
+                  </span>
+                ))}
+                <span className="sizes">
+                  {["codex", "gemini", "sonnet", "local", "any"].map((id) => <Mark key={id} id={id} agents={[]} size={22} />)}
+                </span>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 const once = (times: number) => (times ? "once" : undefined);
 
 function Sheet() {
@@ -94,6 +131,8 @@ function Sheet() {
           <Loop label="Reconnecting" name="offline" />
         </div>
       </section>
+
+      <Logos />
 
       <section aria-labelledby="all-title">
         <h2 id="all-title">Every icon</h2>
