@@ -151,6 +151,37 @@ test("a chat that ends at once with an error could not be reopened", () => {
   assert.deepEqual(ended(1, 500, false), { status: "ended", code: 1 });
 });
 
+test("a CLI that only warns about a missing chat does not go on with a new one", () => {
+  const { spawn: spawnPty, print } = fakePty();
+  const session = new ArchitectSession({
+    engineHome: "/engine",
+    projectRoot: "/project",
+    path: "/bin",
+    getProvider: () => "gemini",
+    isWindowLive: () => true,
+    spawnPty,
+    onData: () => {},
+    onState: () => {},
+  });
+  const size = { cols: 80, rows: 24 };
+  const chat = { id: "abc", provider: "gemini" } as const;
+
+  session.start(size, undefined, chat);
+  print('warning: conversation "ab');
+  assert.equal(session.state.status, "running");
+  print('c" not found\r\nWelcome');
+  assert.deepEqual(session.state, { status: "ended", code: 4, reopenFailed: true });
+
+  // The same words later on, or in a new chat, are only text.
+  session.start(size, undefined, chat);
+  print("x".repeat(9000));
+  print('conversation "abc" not found');
+  assert.equal(session.state.status, "running");
+  session.start(size);
+  print('conversation "abc" not found');
+  assert.equal(session.state.status, "running");
+});
+
 test("refusing a chat leaves a running CLI alone", () => {
   const { session, size } = withExit();
   assert.deepEqual(session.refuseChat("Gone."), { status: "failed", message: "Gone.", reopenFailed: true });

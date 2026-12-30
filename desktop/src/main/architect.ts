@@ -20,6 +20,8 @@ const ENTER_DELAY_MS = 120;
 export const REOPEN_FAILED_MS = 20_000;
 /** `bin/architect` ends with this when the chat is not in the list. */
 const UNKNOWN_CHAT_CODE = 4;
+/** The warning about a missing chat comes within this much output. */
+const OPENING_CHARS = 8 * 1024;
 /** The CLI is missing or cannot run, which says nothing about the chat. */
 const NO_CLI_CODES = [126, 127];
 
@@ -285,9 +287,20 @@ export class ArchitectSession {
     this.pty = pty;
     this.setState({ status: "running", provider, ...(chat ? { chat: chat.id } : {}) });
 
+    // One CLI only warns that the chat is gone and then opens a new one.
+    let opening = chat ? "" : null;
     pty.onData((chunk) => {
       if (this.pty !== pty) return;
       this.appendHistory(chunk);
+      if (chat && opening !== null) {
+        opening += chunk;
+        if (opening.includes(`conversation "${chat.id}" not found`)) {
+          this.dispose();
+          this.setState({ status: "ended", code: UNKNOWN_CHAT_CODE, reopenFailed: true });
+          return;
+        }
+        if (opening.length > OPENING_CHARS) opening = null;
+      }
       if (this.attached && this.options.isWindowLive()) {
         this.undrawn += chunk.length;
         if (!this.paused && this.undrawn > HIGH_WATER_CHARS) {
