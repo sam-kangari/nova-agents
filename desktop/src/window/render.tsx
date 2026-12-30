@@ -10,6 +10,8 @@ import "./styles/app.css";
 import "./styles/nudges.css";
 import "./styles/conversation.css";
 import "./styles/icons.css";
+import "./styles/insights.css";
+import "./styles/local-match.css";
 
 export function render(bridge: Bridge, start?: Start): void {
   document.documentElement.dataset.platform = bridge.platform;

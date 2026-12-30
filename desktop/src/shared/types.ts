@@ -277,6 +277,53 @@ export interface Discovery {
   clis: Record<string, string | null>;
 }
 
+/** What this computer has for running a model. Sizes are in GB (1024^3 bytes). */
+export interface Machine {
+  /** Such as "Apple M1 Pro". Empty when the system does not say. */
+  chip: string;
+  arch: "arm64" | "x64";
+  memoryGb: number;
+  /** `apple` shares the memory with the CPU, so its `memoryGb` is the whole memory. */
+  gpu: { kind: "apple" | "nvidia"; name: string; memoryGb: number } | null;
+  /** Free space where Ollama keeps its models, or null when unknown. */
+  freeDiskGb: number | null;
+}
+
+/** `good` leaves room to spare, `tight` just fits, `slow` runs without a graphics chip, `no` does not fit. */
+export type Fit = "good" | "tight" | "slow" | "no";
+
+export interface ModelMatch {
+  /** The Ollama tag, such as "qwen3.5:9b". */
+  model: string;
+  name: string;
+  /** One plain sentence on what it is good at. */
+  about: string;
+  downloadGb: number;
+  /** Estimated memory with the context a coding agent needs. */
+  needGb: number;
+  fit: Fit;
+  /** True when the model is in Ollama already. */
+  installed: boolean;
+  /** False when the download is bigger than the free disk space. */
+  diskOk: boolean;
+}
+
+export interface LocalMatch {
+  machine: Machine;
+  /** Estimated memory a model may use on this computer. */
+  usableGb: number;
+  /** The context size the estimates assume, in tokens. */
+  contextTokens: number;
+  /** `off`: installed but not answering. */
+  ollama: "missing" | "off" | "ready";
+  /** The tag to suggest first, or null when nothing fits. */
+  best: string | null;
+  /** The best first, those that do not fit last. */
+  models: ModelMatch[];
+  /** When the model list was last checked, as YYYY-MM-DD. */
+  listDate: string;
+}
+
 /** The architect's own command line, running in the terminal panel. */
 export type ArchitectState =
   | { status: "off" }
@@ -384,6 +431,8 @@ export interface Bridge {
     discover(): Promise<Discovery>;
     /** Models installed in Ollama. Empty when it is missing or not running. */
     localModels(): Promise<string[]>;
+    /** Reads this computer's specification and ranks local models for it. Downloads nothing. */
+    matchLocal(): Promise<LocalMatch>;
   };
   app: {
     copy(text: string): Promise<void>;

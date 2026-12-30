@@ -429,6 +429,7 @@ function registerIpc(session: Session): void {
   // Tools
   handle(CH.toolsDiscover, () => session.discoverTools(true));
   handle(CH.toolsLocalModels, () => session.localModels());
+  handle(CH.toolsMatchLocal, () => session.matchLocal());
 
   // App
   handle(CH.appCopy, (_event, text) => {

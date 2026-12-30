@@ -94,6 +94,7 @@ const bridge: Bridge = {
   tools: {
     discover: () => ipcRenderer.invoke(CH.toolsDiscover),
     localModels: () => ipcRenderer.invoke(CH.toolsLocalModels),
+    matchLocal: () => ipcRenderer.invoke(CH.toolsMatchLocal),
   },
   app: {
     copy: (text) => ipcRenderer.invoke(CH.appCopy, text),

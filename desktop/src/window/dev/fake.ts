@@ -609,6 +609,17 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
         },
       }),
       localModels: () => Promise.resolve(["qwen2.5-coder:14b", "llama3.3:8b", "gpt-oss:20b"]),
+      matchLocal: () => Promise.resolve({
+        machine: {
+          chip: "Apple M1 Pro", arch: "arm64", memoryGb: 16,
+          gpu: { kind: "apple", name: "Apple M1 Pro", memoryGb: 16 }, freeDiskGb: 120,
+        },
+        usableGb: 10.7, contextTokens: 64000, ollama: "ready", best: "qwen3.5:9b", listDate: "2026-12-31",
+        models: [
+          { model: "qwen3.5:9b", name: "Qwen 3.5 9B", about: "Small all-round model that can use tools.", downloadGb: 7.6, needGb: 10.6, fit: "tight", installed: false, diskOk: true },
+          { model: "gpt-oss:20b", name: "gpt-oss 20B", about: "Open model from OpenAI for reasoning and tools.", downloadGb: 14, needGb: 17, fit: "no", installed: true, diskOk: true },
+        ],
+      }),
     },
     app: {
       copy(text) {

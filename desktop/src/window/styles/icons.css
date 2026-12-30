@@ -43,6 +43,12 @@
   .i-history > .p-hand { --hover: icon-turn; }
   .i-agents > .p-knoba { --hover: icon-slide-left; }
   .i-agents > .p-knobb { --hover: icon-slide-right; }
+  .i-insights > .p-bar1,
+  .i-insights > .p-bar2,
+  .i-insights > .p-bar3 { --hover: icon-grow; transform-origin: 12px 19.5px; }
+  .i-insights > .p-bar2 { animation-delay: 40ms; }
+  .i-insights > .p-bar3 { animation-delay: 80ms; }
+  .i-insights > .p-line { --hover: icon-draw; }
 
   /* ---------- states ---------- */
   .i-queued { --time: 300ms; }

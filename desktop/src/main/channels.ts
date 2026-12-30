@@ -64,6 +64,7 @@ export const CH = {
   // Tools
   toolsDiscover: "nova:tools:discover",
   toolsLocalModels: "nova:tools:localModels",
+  toolsMatchLocal: "nova:tools:matchLocal",
 
   // App
   appCopy: "nova:app:copy",

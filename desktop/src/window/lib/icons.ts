@@ -176,6 +176,13 @@ export const ICON_PARTS = {
   ],
   moon: [part("crescent", "M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z")],
   auto: [part("ring", circle(12, 12, 8.5)), part("half", "M12 3.5a8.5 8.5 0 0 1 0 17z", { solid: true })],
+  insights: [
+    part("axis", "M3.5 19.5h17"),
+    part("bar1", "M6.5 19.5v-5", { width: 2.4 }),
+    part("bar2", "M12 19.5v-10", { width: 2.4 }),
+    part("bar3", "M17.5 19.5v-7.5", { width: 2.4 }),
+    drawn("line", "M5.5 10.5L12 5.5l6.5 3"),
+  ],
 } satisfies Record<string, IconPart[]>;
 
 export type IconName = keyof typeof ICON_PARTS;

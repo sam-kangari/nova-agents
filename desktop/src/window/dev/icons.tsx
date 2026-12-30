@@ -18,6 +18,7 @@ import "./icons.css";
 /** Every icon needs its meaning here, or the type check fails. */
 const MEANINGS: Record<IconName, string> = {
   team: "Team screen", board: "Board screen", history: "History screen", agents: "Agents screen",
+  insights: "Insights screen",
   queued: "Queued", running: "Running", review: "Review", blocked: "Blocked", failed: "Failed", done: "Done",
   cancelled: "Cancelled, cancel task", help: "Needs help", lock: "Waits for another task",
   approved: "Approve, approved", sentback: "Send back, sent back", continue: "Continue a task or chat",

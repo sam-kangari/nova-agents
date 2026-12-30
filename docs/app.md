@@ -86,7 +86,7 @@ When you open the app with no project selected, you see:
 
 ## 4. Using the app
 
-The left rail lets you switch projects, move between **Team** (`1`), **Board** (`2`), **History** (`3`), and **Agents** (`4`), create a **New task** (`N`), view **Shortcuts** (`?`), **Start team** / **Stop team**, and switch theme (**Auto**, **Light**, **Dark**).
+The left rail lets you switch projects, move between **Team** (`1`), **Board** (`2`), **History** (`3`), **Agents** (`4`), and **Insights** (`5`), create a **New task** (`N`), view **Shortcuts** (`?`), **Start team** / **Stop team**, and switch theme (**Auto**, **Light**, **Dark**).
 
 ### Team (`1`)
 
@@ -127,7 +127,18 @@ At the bottom of the panel, you can **Approve** (`A`), **Send back** (`R`, requi
 - **Architect**: choose `claude`, `codex`, or `gemini` (takes effect the next time the architect starts).
 - **Workers**: turn each worker agent on or off, or set the model for `low`, `medium`, and `high` effort. Built-in overrides show a **Reset** link to return to `config.sh` defaults.
 - **Add local model**: add an `Ollama` or `LM Studio` agent (up to 8 total agents).
+- **Find a model for this computer**: reads the chip, memory, graphics, and free disk, then ranks Ollama models that can use tools. Each one is marked `Fits well`, `Just fits`, `Runs, but slowly`, or `Too big`. For a model you do not have, copy the `ollama pull` command and run it yourself; the app downloads nothing. For an installed one, click **Use this model** to fill in the add form. Memory needs are estimates, and the order is our own pick, not a benchmark.
+- **Context size for local models**: coding agents need about 64,000 tokens, but Ollama starts with 4,000 on computers with less than 24 GB of graphics memory. Move the context slider in the Ollama app, or start it with `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`.
 - **Background Claude workers stay off**: in the desktop app, `sonnet` and any other `claude`-type background worker are disabled. Claude runs interactively as the architect in the app's terminal, while Codex, Gemini, and local models run tasks in the background. To run background Claude workers, use the terminal version (`nova-agents`).
+
+### Insights (`5`)
+
+Charts of the current board, for `Today`, `7 days`, `30 days`, or `All`, and for one agent or all of them:
+
+- Tasks done, first-time approval (done tasks that needed only one run), average agent time per finished task, and total agent time.
+- Tasks done over time, agent time per agent, outcome per agent, and runs per model.
+
+Tokens and cost are not shown, because the board does not record them. `orch reset` archives the board, so the numbers start again.
 
 ### Keep running and agent time
 

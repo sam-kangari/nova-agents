@@ -4,6 +4,9 @@ import { basename, resolve } from "node:path";
 import { Board } from "../core/board.ts";
 import { discover } from "../core/clis.ts";
 import { Engine } from "../core/engine.ts";
+import { rankLocal } from "../core/local-match.ts";
+import { readMachine } from "../core/machine.ts";
+import type { runProcess } from "../core/process.ts";
 import { engineHome, Projects } from "../core/projects.ts";
 import { readTaskChanges, readTaskLog } from "../core/tasks.ts";
 import { Team } from "../core/team.ts";
@@ -13,6 +16,7 @@ import type {
   ArchitectState,
   BoardState,
   Discovery,
+  LocalMatch,
   OpenProject,
   ProjectStatus,
   RecentProject,
@@ -26,7 +30,7 @@ import { ArchitectSession } from "./architect.ts";
 import type { ArchitectSessionOptions } from "./architect.ts";
 import { ChatTitle } from "./chat-title.ts";
 import { Nudges } from "./nudges.ts";
-import { listLocalModels } from "./ollama.ts";
+import { listLocalModels, probeOllama } from "./ollama.ts";
 import { safeMessage } from "./validate.ts";
 
 interface ActiveProject {
@@ -56,6 +60,8 @@ export interface SessionEvents {
 /** Tests pass their own. */
 export interface SessionTools {
   discover?: () => Promise<Discovery>;
+  readMachine?: typeof readMachine;
+  run?: typeof runProcess;
   spawnPty?: ArchitectSessionOptions["spawnPty"];
 }
 
@@ -120,7 +126,16 @@ export class Session {
 
   async localModels(): Promise<string[]> {
     const disc = await this.discoverTools(false);
-    return listLocalModels(disc);
+    return listLocalModels(disc, this.tools.run);
+  }
+
+  async matchLocal(): Promise<LocalMatch> {
+    const discovery = await this.discoverTools(true);
+    const [machine, ollama] = await Promise.all([
+      (this.tools.readMachine ?? readMachine)({ path: discovery.path, run: this.tools.run }),
+      probeOllama(discovery, this.tools.run),
+    ]);
+    return rankLocal(machine, ollama.models, ollama.state);
   }
 
   async openProject(folder: string): Promise<{ ok: true } | { ok: false; message: string }> {

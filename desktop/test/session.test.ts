@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Session } from "../src/main/session.ts";
+import { Session, type SessionTools } from "../src/main/session.ts";
 import type { ArchitectNudge, OpenProject } from "../src/shared/types.ts";
 import { fakePty } from "../testing/fake-pty.ts";
 import { waitFor, workspace } from "../testing/workspace.ts";
 
-function open(t: Parameters<typeof workspace>[0]) {
+function open(t: Parameters<typeof workspace>[0], tools: SessionTools = {}) {
   const ws = workspace(t);
   process.env.HOME = ws.env.HOME;
   const pty = fakePty();
@@ -31,12 +31,41 @@ function open(t: Parameters<typeof workspace>[0]) {
       onNudges: (list) => nudges.push(list),
       onProjectOpen: (project) => opened.push(project),
     },
-    { discover: async () => ({ path: ws.env.PATH!, fromShell: true, clis: {} }), spawnPty },
+    { discover: async () => ({ path: ws.env.PATH!, fromShell: true, clis: {} }), spawnPty, ...tools },
   );
   session.allowFolder(ws.project);
   ws.defer(() => session.stopAll());
   return { ws, session, pty, opened, nudges, envs };
 }
+
+test("matchLocal rechecks Ollama and shares installed tags with localModels", async (t) => {
+  let ollama: string | null = null;
+  let code = 1;
+  let stdout = "NAME   ID   SIZE   MODIFIED\r\n";
+  const { session } = open(t, {
+    discover: async () => ({ path: "/bin", fromShell: true, clis: { ollama } }),
+    readMachine: async () => ({ chip: "CPU", arch: "x64", memoryGb: 16, gpu: null, freeDiskGb: 0 }),
+    run: async (file, args, options) => {
+      assert.equal(file, "/bin/ollama");
+      assert.deepEqual(args, ["list"]);
+      assert.equal(options.timeoutMs, 3000);
+      return { code, stdout, stderr: "", problem: null };
+    },
+  });
+  assert.equal((await session.matchLocal()).ollama, "missing");
+  assert.deepEqual(await session.localModels(), []);
+  ollama = "/bin/ollama";
+  assert.equal((await session.matchLocal()).ollama, "off");
+  assert.deepEqual(await session.localModels(), []);
+  code = 0;
+  assert.equal((await session.matchLocal()).ollama, "ready");
+  assert.deepEqual(await session.localModels(), []);
+  stdout += "qwen3.5:4b   abcd  4 GB   yesterday\r\n\nother:latest  efgh  5 GB  today\n";
+  const match = await session.matchLocal();
+  assert.equal(match.best, "qwen3.5:4b");
+  assert.equal(match.models[0].installed, true);
+  assert.deepEqual(await session.localModels(), ["qwen3.5:4b", "other:latest"]);
+});
 
 test("one project is opened or closed at a time", async (t) => {
   const { ws, session, opened } = open(t);
