@@ -34,6 +34,7 @@ Nova Agents runs a team of coding agents inside one `tmux` window, which splits 
 - **lane**: A worker slot (like `codex`, `gemini`, `sonnet`, or a custom one) that takes tasks.
 - **effort**: How hard a task works (`low`, `medium`, or `high`), which sets the model and thinking level.
 - **review**: The step after a worker finishes, where the architect or you check the result.
+- **joint check**: One verification command tied to two or more tasks that must pass before any of them can be approved.
 
 ## 3. Set up in 5 minutes
 
@@ -96,8 +97,9 @@ The `tmux` prefix key is `Ctrl-b` by default (you can change it in your `tmux` c
 | `←` `→` or `h` `l` | Switch tab (or column in kanban board view) |
 | `Tab` / `Shift-Tab` | Next / previous tab or column |
 | `0` | Turn auto-follow back on (follows the busiest tab) |
-| `Enter` | Open full task detail (press `Enter` again for live worker log) |
-| `Esc` | Go back from detail or another screen |
+| `Enter` | Open the task as a conversation (press `Enter` again for live worker log) |
+| `Esc` | Go back from detail or another screen, or clear the `HISTORY` filter |
+| `/` | In `HISTORY`: filter by id, title, body, result, agent, or outcome |
 | `b` | Switch between overview and kanban board |
 | `c` | Switch agents between cards and compact table |
 | `f` | Switch event feed between all events and messages only |
@@ -108,6 +110,7 @@ The `tmux` prefix key is `Ctrl-b` by default (you can change it in your `tmux` c
 | `a` | Approve the selected task (must be in `REVIEW`) |
 | `r` or `R` in `REVIEW` | Send the task back with a note |
 | `r` outside `REVIEW` | Queue again (asks for confirmation if running) |
+| `C` | Continue a task in review, done, failed, blocked, or cancelled with a message |
 | `x` | Cancel an open task (asks confirmation) |
 | `D` | Remove a task to trash (not while `running`; asks confirmation) |
 | `u` | Undo the last task remove from this session |
@@ -125,9 +128,23 @@ The `tmux` prefix key is `Ctrl-b` by default (you can change it in your `tmux` c
 | `Esc` | Return to overview or kanban board |
 | `↑` `↓` or `k` `j` | Scroll one line |
 | `PgUp` / `PgDn` | Scroll 10 lines |
+| `Home` / `End` | Jump to the first or latest line |
 | `0` | Leave detail view and turn auto-follow back on |
-| `e` `+` `=` `-` `a` `R` `r` `x` `D` | Same as the main screen. In review, `a` approves and `r` or `R` sends back with a note. Elsewhere `r` queues again. |
+| `e` `+` `=` `-` `a` `R` `r` `C` `x` `D` | Same as the main screen. In review, `a` approves and `r` or `R` sends back with a note. Elsewhere `r` queues again. `C` continues with a message. |
 | `q` / `Q` / `Ctrl-C` | Quit the dashboard |
+
+The detail view reads oldest first: the brief, each run with its agent, model or effort, time and result, the notes you or the architect sent (sent back, follow up, approved), and then where the task stands now. The small panel beside the lists stays short.
+
+### History (`5`)
+
+`HISTORY` lists done, failed, and cancelled tasks, newest first, under `Today`, `Yesterday`, and date headings. Failed tasks also stay in `ISSUES`.
+
+| Keys | Action |
+|---|---|
+| `/` | Start typing a filter; the list narrows as you type |
+| `Enter` | Keep the filter and go back to the list |
+| `Esc` | Clear the filter |
+| `↑` `↓` | Select a task, also while typing |
 
 ### Models screen (`M`)
 
@@ -176,9 +193,18 @@ The `tmux` prefix key is `Ctrl-b` by default (you can change it in your `tmux` c
 - **Add a task myself**: Press `n` in the dashboard, fill in the fields, and press `Ctrl-S`. Or run `orch add --to codex --title "Add tests"` in the shell pane.
 - **Watch a worker live**: Move to the worker pane with `prefix` + arrow keys. You can also press `Enter` twice on a running task in the dashboard, or run `orch tail T-0001`.
 - **Approve**: Select a task in `REVIEW` (`3`) and press `a` in the dashboard. Or run `orch approve T-0001` in the shell pane.
+- **Verify two tasks together (joint check)**: Suppose `T-0001` updates an API endpoint and `T-0002` updates the client that calls it. Both tasks build in parallel and pass their own unit tests, so you tie them together with one integration command:
+  ```bash
+  orch check add T-0001 T-0002 --run "npm run test:e2e"
+  ```
+  Once both tasks reach `REVIEW` (or `done`), run the check before approving either task:
+  ```bash
+  orch check run C-0001
+  ```
+  `orch approve` refuses to approve either task until `C-0001` passes. If one task is sent back and re-runs, `C-0001` becomes `stale` and must pass again before approval.
 - **Send back with a note**: Select a task in `REVIEW`, press `r` or `R`, type your note, and press `Enter`. Or run `orch reject T-0001 --note "Fix edge case"`.
-- **Continue an earlier task**: Run `orch continue T-0001 --note "Add the missing edge case"`. This works from review, done, failed, blocked, or cancelled and queues the same ticket again. Add `--to gemini`, `--effort high`, or `--model MODEL` if needed. The worker sees the earlier results, messages, and your newest instruction before the original brief. It reads the work already on disk and continues from there. It starts a fresh CLI session with this written history; it does not resume the old session. Each run keeps its own result, so the next result does not erase the earlier handoff.
-- **Read task progress**: Run `orch show T-0001` or `orch status`. Workers report the step they are starting, using 3 to 8 honest steps. Without a report, no percentage is guessed. Some CLIs show their reports only when they finish.
+- **Continue an earlier task**: Select it in the dashboard and press `C`. Type your message (`Enter` starts a new line, `Ctrl-E` opens `$EDITOR`), change the agent or effort if you want, and press `Ctrl-S`. Or run `orch continue T-0001 --note "Add the missing edge case"`. This works from review, done, failed, blocked, or cancelled and queues the same ticket again. Add `--to gemini`, `--effort high`, or `--model MODEL` if needed. The worker sees the earlier results, messages, and your newest instruction before the original brief. It reads the work already on disk and continues from there. It starts a fresh CLI session with this written history; it does not resume the old session. Each run keeps its own result, so the next result does not erase the earlier handoff.
+- **Read task progress**: Look at the bar and `step 2/5` on the agent card, task row, or task detail in the dashboard. Step 2 of 5 means one step is finished. Or run `orch show T-0001` or `orch status`. Workers report the step they are starting, using 3 to 8 honest steps. Without a report, no percentage is guessed. Some CLIs show their reports only when they finish.
 - **Stop a running task**: Select the task in the dashboard, press `x`, then press `y`. Or run `orch cancel T-0001`.
 - **Undo a remove**: Press `u` in the dashboard to restore the last task removed in this session. Or run `orch restore T-0001` (use `orch trash` to list removed tasks).
 - **Change a model**: Press `M` in the dashboard, pick a lane and effort cell, press `Enter`, set the model, and press `Ctrl-S`. Or run `orch model codex high gpt-6-astra`.

@@ -16,8 +16,10 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.error
@@ -35,6 +37,8 @@ EVENTS = STATE / "events.jsonl"
 TEAM = STATE / "team.json"
 LOCK = STATE / ".lock"
 COUNTER = STATE / ".counter"
+CHECKS = STATE / "checks"
+CHECK_COUNTER = STATE / ".check-counter"
 TRASH = STATE / "trash"
 SETTINGS = ORCH_HOME / "settings.json"
 ARCHITECT_CHATS = STATE / "architect-chats.json"
@@ -109,7 +113,7 @@ def now():
 
 
 def ensure():
-    for d in (STATE, TASKS, AGENTS, LOGS, INBOX, TRASH):
+    for d in (STATE, TASKS, AGENTS, LOGS, INBOX, TRASH, CHECKS):
         d.mkdir(parents=True, exist_ok=True)
     EVENTS.touch(exist_ok=True)
     LOCK.touch(exist_ok=True)
@@ -148,15 +152,19 @@ def event(etype, frm, to=None, text="", task=None):
     return rec
 
 
-def next_id():
+def peek_id():
     n = int((COUNTER.read_text().strip() or "0")) if COUNTER.exists() else 0
     for folder in (TASKS, TRASH):
         for p in folder.glob("T-*.json"):
             if re.fullmatch(r"T-[0-9]+", p.stem):
                 n = max(n, int(p.stem[2:]))
-    n += 1
-    COUNTER.write_text(str(n))
-    return "T-%04d" % n
+    return "T-%04d" % (n + 1)
+
+
+def next_id():
+    tid = peek_id()
+    COUNTER.write_text(str(int(tid[2:])))
+    return tid
 
 
 def task_id(tid):
@@ -904,6 +912,324 @@ def move_task(t, source, destination, log_source, log_destination):
     (source / path.name).unlink()
 
 
+# ---------------------------------------------------------------- joint checks
+
+CHECK_OUTPUT_LIMIT = 16 * 1024
+CHECK_TIMEOUT = 600
+
+
+def project_root():
+    return Path(config_defaults().get("ORCH_PROJECT_ROOT") or ORCH_HOME.parent).resolve()
+
+
+def check_id(value):
+    value = value.upper()
+    if not re.fullmatch(r"C-[0-9]+", value):
+        die("invalid check id: %s (expected C-<digits>)" % value)
+    return value
+
+
+def check_path(cid):
+    return CHECKS / (check_id(cid) + ".json")
+
+
+def next_check_id():
+    n = int((CHECK_COUNTER.read_text().strip() or "0")) if CHECK_COUNTER.exists() else 0
+    for p in list(CHECKS.glob("C-*.json")) + list(LOGS.glob("C-*.log")):
+        if re.fullmatch(r"C-[0-9]+", p.stem):
+            n = max(n, int(p.stem[2:]))
+    n += 1
+    CHECK_COUNTER.write_text(str(n))
+    return "C-%04d" % n
+
+
+def valid_check(c):
+    return (isinstance(c, dict) and isinstance(c.get("id"), str)
+            and re.fullmatch(r"C-[0-9]+", c["id"]) is not None
+            and isinstance(c.get("tasks"), list) and all(isinstance(t, str) for t in c["tasks"])
+            and isinstance(c.get("run"), str))
+
+
+def all_checks():
+    out = []
+    for p in CHECKS.glob("C-*.json"):
+        try:
+            c = read_json(p)
+            if valid_check(c):
+                out.append(normalize_record(c))
+        except (OSError, RecursionError, SystemExit):  # Unreadable files or invalid identities.
+            continue
+    return sorted(out, key=lambda c: int(c["id"][2:]))
+
+
+def load_check(cid):
+    c = read_json(check_path(cid))
+    if not valid_check(c):
+        die("no such check: " + cid)
+    return normalize_record(c)
+
+
+def save_check(c):
+    c["updated"] = now()
+    write_json(check_path(c["id"]), normalize_record(c))
+
+
+def check_state(c, index):
+    """Computed from the members every time, never stored."""
+    last = mapping(c.get("last"))
+    if not last:
+        return "pending"
+    attempts = mapping(last.get("attempts"))
+    for tid in c["tasks"]:
+        t = index.get(tid)
+        # The status matters too: after a reject, attempts only moves on the next claim.
+        if not t or t.get("status") not in ("review", "done") or t.get("attempts", 0) != attempts.get(tid):
+            return "stale"
+    return "passed" if last.get("outcome") == "passed" else "failed"
+
+
+def task_index():
+    return {t["id"]: t for t in all_tasks()}
+
+
+def require_check_editor():
+    if me() in agent_registry():
+        die("workers cannot add, run or remove joint checks")
+
+
+def member_waits(members, index):
+    """Pairs (a, b) of members where a depends on b, directly or through other tasks."""
+    pairs = set()
+    for member in members:
+        seen, stack = set(), list(index.get(member, {}).get("deps", []))
+        while stack:
+            dep = stack.pop().upper()
+            if dep not in seen:
+                seen.add(dep)
+                stack.extend(index.get(dep, {}).get("deps", []))
+        pairs.update((member, dep) for dep in seen if dep != member and dep in members)
+    return pairs
+
+
+def refuse_check_deps(tid, deps):
+    """New dependencies may not make one member of a joint check wait for another."""
+    checks = all_checks()
+    if not checks:
+        return
+    before = task_index()
+    after = dict(before)
+    after[tid] = dict(before.get(tid, {}), deps=deps)
+    for c in checks:
+        added = member_waits(c["tasks"], after) - member_waits(c["tasks"], before)
+        if added:
+            waiting, first = min(added)
+            die("%s would depend on %s, and both are in joint check %s: %s could never start, "
+                "because %s cannot be approved before the check has run on both" %
+                (waiting, first, c["id"], waiting, first))
+
+
+def joint_gate(t, force, who):
+    """Exit 7 unless every joint check on this task passes on the current work."""
+    index = task_index()
+    unmet = [(c["id"], state) for c in all_checks() if t["id"] in c["tasks"]
+             for state in [check_state(c, index)] if state != "passed"]
+    if not unmet:
+        return
+    if not force:
+        die("%s cannot be marked done; nothing was changed. %s. Use --force to skip." % (
+            t["id"], "; ".join("Joint check %s is %s, run: orch check run %s" % (cid, state, cid)
+                               for cid, state in unmet)), 7)
+    if me() in agent_registry():
+        die("workers cannot skip joint checks", 7)
+    for cid, _ in unmet:
+        t.setdefault("notes", []).append({"from": who, "ts": now(), "text": "JOINT CHECK SKIPPED: " + cid})
+
+
+def check_dir(cwd):
+    root = project_root()
+    try:
+        path = (root / cwd).resolve()
+    except (OSError, RuntimeError, ValueError):
+        die("cannot resolve cwd: " + cwd)
+    if path != root and root not in path.parents:
+        die("cwd must stay inside the project: " + cwd)
+    return path
+
+
+def output_tail(source):
+    size = source.seek(0, os.SEEK_END)
+    source.seek(max(0, size - CHECK_OUTPUT_LIMIT))
+    text = source.read().decode("utf-8", errors="ignore")
+    # A character cut in half at the start is dropped, so the limit holds in bytes.
+    return text.encode("utf-8")[-CHECK_OUTPUT_LIMIT:].decode("utf-8", errors="ignore")
+
+
+def kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
+
+
+def run_command(command, cwd, timeout, out):
+    """Run in a new process group. Returns the exit code, or None on timeout."""
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    # A closed terminal or a plain kill must not leave the command running either.
+    previous = {s: signal.signal(s, interrupt) for s in (signal.SIGTERM, signal.SIGHUP)
+                if signal.getsignal(s) == signal.SIG_DFL}
+    proc = None
+    try:
+        proc = subprocess.Popen(command, shell=True, cwd=str(cwd), stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            return proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None
+    finally:
+        if proc is not None:
+            kill_group(proc)  # also stops anything the command left in the background
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def outcome_text(last):
+    if last["outcome"] == "passed":
+        return "passed"
+    return "failed (%s)" % ("timeout" if last["outcome"] == "timeout" else "exit %s" % last["exit"])
+
+
+def cmd_check_add(a):
+    require_check_editor()
+    members = list(dict.fromkeys(a.tasks))
+    if len(members) < 2:
+        die("a joint check needs at least 2 different tasks")
+    if not a.run.strip():
+        die("--run needs a command")
+    if not 1 <= a.timeout <= 3600:
+        die("--timeout must be between 1 and 3600 seconds")
+    check_dir(a.cwd)
+    with locked():
+        index = task_index()
+        for tid in members:
+            if tid not in index:
+                die("no such task: " + tid)
+            if index[tid]["status"] in FINISHED:
+                die("%s is already %s; a joint check needs unfinished tasks" % (tid, index[tid]["status"]))
+        waits = member_waits(members, index)
+        if waits:
+            waiting, first = min(waits)
+            die("cannot check these together: %s depends on %s, so %s could never start, "
+                "because %s cannot be approved before the check has run on both" %
+                (waiting, first, waiting, first))
+        cid = next_check_id()
+        save_check({"id": cid, "tasks": members, "run": a.run, "cwd": a.cwd, "timeout": a.timeout,
+                    "from": me(), "created": now(), "updated": now(), "last": None})
+        event("check", me(), text="%s added for %s" % (cid, ", ".join(members)))
+    print(cid)
+
+
+def cmd_check_run(a):
+    require_check_editor()
+    with locked():
+        c = load_check(a.id)
+        index = task_index()
+        waiting = ["%s (%s)" % (tid, index[tid]["status"] if tid in index else "missing")
+                   for tid in c["tasks"]
+                   if tid not in index or index[tid]["status"] not in ("review", "done")]
+        if waiting:
+            die("%s not run; not ready: %s" % (c["id"], ", ".join(waiting)), 5)
+        attempts = {tid: index[tid].get("attempts", 0) for tid in c["tasks"]}
+        cwd = check_dir(c.get("cwd") or "")
+        if not cwd.is_dir():
+            die("cwd does not exist: %s" % cwd)
+
+    # The board stays unlocked while the command runs.
+    with tempfile.TemporaryFile() as out:
+        started = now()
+        try:
+            code = run_command(c["run"], cwd, c.get("timeout") or CHECK_TIMEOUT, out)
+        except KeyboardInterrupt:
+            die("%s interrupted; nothing was saved" % c["id"], 130)
+        last = {"outcome": "timeout" if code is None else "passed" if code == 0 else "failed",
+                "exit": code, "started": started, "finished": now(), "attempts": attempts,
+                "output": output_tail(out)}
+        with locked():
+            if not valid_check(read_json(check_path(c["id"]))):
+                die("%s was removed while it ran; nothing was saved" % c["id"])
+            c = load_check(c["id"])
+            out.seek(0)
+            with open(LOGS / (c["id"] + ".log"), "wb") as log:
+                shutil.copyfileobj(out, log)
+            c["last"] = last
+            save_check(c)
+            state = check_state(c, task_index())
+            stale = state == "stale"
+            event("check", me(), text="%s %s" % (
+                c["id"], "stale: a member changed while it ran" if stale else outcome_text(last)))
+
+    if last["output"]:
+        print(last["output"], end="" if last["output"].endswith("\n") else "\n")
+    if last["outcome"] != "passed":
+        print("%s %s" % (c["id"], outcome_text(last)))
+    if stale:
+        die("%s is stale: a member changed while it ran; run it again" % c["id"])
+    if last["outcome"] != "passed":
+        sys.exit(1)
+    print(c["id"] + " passed")
+
+
+def cmd_check_list(a):
+    with locked():
+        index = task_index()
+        checks = [dict(c, state=check_state(c, index)) for c in all_checks()]
+    if a.json:
+        print(json.dumps(checks, indent=2, ensure_ascii=False))
+        return
+    if not checks:
+        print("(no checks)")
+        return
+    print("%-7s %-8s %-24s %s" % ("ID", "STATE", "TASKS", "COMMAND"))
+    for c in checks:
+        print("%-7s %-8s %-24s %s" % (c["id"], c["state"], ",".join(c["tasks"]),
+                                      " ".join(c["run"].splitlines())))
+
+
+def cmd_check_show(a):
+    with locked():
+        c = load_check(a.id)
+        c["state"] = check_state(c, task_index())
+    if a.json:
+        print(json.dumps(c, indent=2, ensure_ascii=False))
+        return
+    print("%s  [%s]  tasks: %s   (from %s)" % (c["id"], c["state"], ", ".join(c["tasks"]), c.get("from")))
+    print("Run    : " + c["run"])
+    if c.get("cwd"):
+        print("Cwd    : " + c["cwd"])
+    print("Timeout: %ss" % c.get("timeout"))
+    last = c.get("last")
+    if not last:
+        print("Last   : not run yet")
+        return
+    print("Last   : %s, %s ago" % (outcome_text(last), fmt_age(last.get("finished"))))
+    log = LOGS / (c["id"] + ".log")
+    if log.exists():
+        print("Log    : %s" % log)
+    if last.get("output"):
+        print("\n" + last["output"].rstrip("\n"))
+
+
+def cmd_check_rm(a):
+    require_check_editor()
+    with locked():
+        c = load_check(a.id)
+        check_path(c["id"]).unlink()
+        event("check", me(), text="%s removed" % c["id"])
+    print("%s removed" % c["id"])
+
+
 def cmd_rm(a):
     with locked():
         t = load_task(a.id)
@@ -914,7 +1240,19 @@ def cmd_rm(a):
         if dependents and not a.force:
             die("unfinished tasks depend on %s: %s; use --force to remove those dependencies" % (
                 t["id"], ", ".join(d["id"] for d in dependents)))
+        checks = [c for c in all_checks() if t["id"] in c["tasks"]]
+        if checks and not a.force:
+            die("%s is part of joint check %s; use --force to drop it from the check" % (
+                t["id"], ", ".join(c["id"] for c in checks)))
         move_task(t, TASKS, TRASH, LOGS, TRASH / "logs")
+        for c in checks:
+            c["tasks"] = [tid for tid in c["tasks"] if tid != t["id"]]
+            if len(c["tasks"]) < 2:
+                check_path(c["id"]).unlink()
+                event("check", me(), text="%s removed: fewer than 2 tasks left" % c["id"])
+            else:
+                save_check(c)
+                event("check", me(), text="%s dropped %s" % (c["id"], t["id"]))
         for d in dependents:
             d["deps"] = [dep for dep in d["deps"] if dep != t["id"]]
             save_task(d)
@@ -1136,7 +1474,7 @@ def cmd_snapshot(a):
         die("--events must be between 0 and 1000")
     with locked():
         data = settings()
-        root = Path(config_defaults().get("ORCH_PROJECT_ROOT") or ORCH_HOME.parent).resolve()
+        root = project_root()
         architect = dict(architect_settings(data), heartbeat=read_agent("architect") or None,
                          chats=architect_chats())
         models = model_settings(data)
@@ -1161,10 +1499,12 @@ def cmd_snapshot(a):
                 continue
             counts[task["status"]] += 1
         tasks.sort(key=lambda task: task["id"])
+        index = {task["id"]: task for task in tasks}
+        checks = [dict(c, state=check_state(c, index)) for c in all_checks()]
         snapshot = {
             "schema": 1, "now": now(), "project": {"name": root.name, "root": str(root)},
             "team": team_status(), "architect": architect, "agents": agents,
-            "tasks": tasks, "counts": counts, "config": config_settings(data),
+            "tasks": tasks, "counts": counts, "config": config_settings(data), "checks": checks,
             "events": read_records(EVENTS, a.events),
         }
     print(json.dumps(snapshot, ensure_ascii=False))
@@ -1219,6 +1559,7 @@ def cmd_add(a):
     with locked():
         # Validate before allocating an id or changing the board.
         validate_deps(None, fields.get("deps", []))
+        refuse_check_deps(peek_id(), fields.get("deps", []))
         tid = next_id()
         t = {
             "id": tid, "title": a.title, "body": "", "to": fields["to"],
@@ -1242,6 +1583,7 @@ def cmd_edit(a):
             die("task is running; cancel first before editing")
         if "deps" in fields:
             validate_deps(t["id"], fields["deps"])
+            refuse_check_deps(t["id"], fields["deps"])
         if "priority" in fields and fields["priority"] != t.get("priority", 2):
             t.pop("order", None)
         t.update(fields)
@@ -1359,6 +1701,12 @@ def show_task(t, brief_only=False):
         print("Files : " + ", ".join(t["files"]))
     if t.get("accept"):
         print("Accept: " + t["accept"])
+    checks = [c for c in all_checks() if t["id"] in c["tasks"]]
+    index = task_index() if checks else {}
+    for c in checks:
+        print("Joint check: %s [%s] with %s: %s" % (
+            c["id"], check_state(c, index), ", ".join(tid for tid in c["tasks"] if tid != t["id"]),
+            " ".join(c["run"].splitlines())))
     print("\n" + (t.get("body") or "(no body)"))
     if brief_only:
         return
@@ -1400,7 +1748,7 @@ def continuation(t):
         entries.append((note.get("ts") or 0, "Message from %s:\n%s" % (note["from"], note["text"])))
     entries.sort(key=lambda entry: entry[0])
     # An approval or a reported blocker is part of the story, not an instruction.
-    asks = [n for n in notes if not n["text"].startswith(("APPROVED: ", "BLOCKED: "))]
+    asks = [n for n in notes if not n["text"].startswith(("APPROVED: ", "BLOCKED: ", "JOINT CHECK SKIPPED: "))]
     newest = max(asks, key=lambda note: note.get("ts") or 0) if asks else None
     return ("# THIS TASK CONTINUES\n\n"
             "The earlier work is already in the files. Look at it before changing anything. "
@@ -1480,12 +1828,14 @@ def check_status(t, expected):
         die("%s is now %s, so nothing was changed." % (t["id"], t["status"]))
 
 
-def _finish(tid, status, result, who, etype, expected=None):
+def _finish(tid, status, result, who, etype, expected=None, force=False):
     with locked():
         t = load_task(tid)
         check_status(t, expected)
         if etype in ("submit", "fail", "block"):
             require_running(t)
+        if etype == "done":
+            joint_gate(t, force, who)
         finish_run(t, status, result if etype in ("submit", "fail", "done") else None)
         t["status"] = status
         if result:
@@ -1508,7 +1858,7 @@ def cmd_submit(a):
 
 
 def cmd_done(a):
-    _finish(a.id, "done", a.result or "", a.frm or me(), "done")
+    _finish(a.id, "done", a.result or "", a.frm or me(), "done", force=a.force)
     print("%s -> done" % a.id.upper())
 
 
@@ -1535,6 +1885,7 @@ def cmd_approve(a):
     with locked():
         t = load_task(a.id)
         check_status(t, a.if_status)
+        joint_gate(t, a.force, a.frm or me())
         finish_run(t, "done")
         t["status"] = "done"
         t["finished"] = now()
@@ -1857,7 +2208,7 @@ def cmd_reset(a):
         arch.mkdir(parents=True)
         # Keep the lock inode, team ownership and id counter for concurrent callers.
         for path in STATE.iterdir():
-            if path not in (LOCK, COUNTER, TEAM):
+            if path not in (LOCK, COUNTER, CHECK_COUNTER, TEAM):
                 shutil.move(str(path), str(arch / path.name))
         ensure()
         init_agents()
@@ -1890,6 +2241,11 @@ def option_values(parser, argv):
         return argv
     actions = command._option_string_actions
     out, i = [argv[0]], 1
+    if argv[0] == "check" and len(argv) > 1:
+        nested = next(a for a in command._actions if isinstance(a, argparse._SubParsersAction))
+        if argv[1] in nested.choices:
+            actions = nested.choices[argv[1]]._option_string_actions
+            out, i = argv[:2], 2
     while i < len(argv):
         token = argv[i]
         if token == "--":
@@ -1975,12 +2331,15 @@ def main():
                            ("fail", cmd_fail, "mark a running task failed")):
         s = command(name, fn, help); task(s); identity(s)
         s.add_argument("--result"); s.add_argument("--result-file")
+    def skip_checks(s):
+        s.add_argument("--force", action="store_true", help="skip joint checks that have not passed")
+
     s = command("done", cmd_done, "mark a task done without review")
-    task(s); identity(s); s.add_argument("--result")
+    task(s); identity(s); s.add_argument("--result"); skip_checks(s)
     s = command("block", cmd_block, "stop a running task with a blocking reason")
     task(s); identity(s); s.add_argument("--reason", required=True)
     s = command("approve", cmd_approve, "approve a task and mark it done")
-    task(s); identity(s); if_status(s); s.add_argument("--note")
+    task(s); identity(s); if_status(s); s.add_argument("--note"); skip_checks(s)
     for name, fn, help in (("reject", cmd_reject, "request changes and queue a task again"),
                            ("continue", cmd_continue, "continue a finished or stopped task with a new instruction"),
                            ("requeue", cmd_requeue, "queue a task again, optionally changing its lane or model")):
@@ -1999,6 +2358,27 @@ def main():
     task(s)
     s = command("trash", cmd_trash, "list removed tasks available to restore")
     json_flag(s)
+
+    s = command("check", None, "verify tasks that meet at a boundary with one shared command")
+    actions = s.add_subparsers(dest="action", required=True)
+
+    def check_action(name, fn, help):
+        sub = actions.add_parser(name, help=help, description=help)
+        sub.set_defaults(fn=fn)
+        return sub
+
+    s = check_action("add", cmd_check_add, "tie one command to two or more tasks")
+    s.add_argument("tasks", nargs="+", type=task_id)
+    s.add_argument("--run", required=True, help="shell command that checks the tasks together")
+    s.add_argument("--cwd", default="", help="working subfolder relative to the project root")
+    s.add_argument("--timeout", type=int, default=CHECK_TIMEOUT, help="seconds, 1 to 3600")
+    s = check_action("run", cmd_check_run, "run a check once every task has been submitted")
+    s.add_argument("id", type=check_id)
+    json_flag(check_action("list", cmd_check_list, "list joint checks and their state"))
+    s = check_action("show", cmd_check_show, "show one joint check and its latest output")
+    s.add_argument("id", type=check_id); json_flag(s)
+    s = check_action("rm", cmd_check_rm, "remove a joint check")
+    s.add_argument("id", type=check_id)
 
     s = command("agent", cmd_agent, "list, configure, or check registered agents")
     json_flag(s)

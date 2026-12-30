@@ -6,10 +6,12 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import redirect_stdout
 import unittest
 from unittest.mock import patch
@@ -1244,6 +1246,461 @@ class OrchTests(unittest.TestCase):
             self.assertEqual(before, self.snapshot(), args)
         self.cli("cancel", tid, "--if-status", "queued")
         self.assertEqual(self.task(tid)["status"], "cancelled")
+
+
+class JointCheckTests(unittest.TestCase):
+    """One command tied to several tasks. It gates their approval."""
+
+    cli, data, add, task = OrchTests.cli, OrchTests.data, OrchTests.add, OrchTests.task
+    write_task, snapshot, events = OrchTests.write_task, OrchTests.snapshot, OrchTests.events
+
+    # Waits for the test to create "go". Bounded, so a broken test cannot hang.
+    HOLD = ("touch started; i=0; while [ ! -f go ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; "
+            "test -f go")
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.project = self.home / "project"
+        self.project.mkdir()
+        self.env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home),
+                    "ORCH_HOME": str(self.home), "ORCH_PROJECT_ROOT": str(self.project),
+                    "ORCH_AGENT": "claude", "NO_COLOR": "1"}
+        self.cli("init")
+
+    def submit(self, tid):
+        self.cli("claim", "codex")
+        self.assertEqual(self.task(tid)["status"], "running")
+        self.cli("submit", tid, "--result", "Ready")
+
+    def pair(self, run="true", *args, submit=True):
+        ids = [self.add(), self.add()]
+        if submit:
+            for tid in ids:
+                self.submit(tid)
+        cid = self.cli("check", "add", *ids, "--run", run, *args).stdout.strip()
+        return ids[0], ids[1], cid
+
+    def check(self, cid):
+        return self.data("check", "show", cid)
+
+    def refused(self, *args, code=1):
+        before = self.snapshot()
+        result = self.cli(*args, code=code)
+        self.assertEqual(self.snapshot(), before, args)
+        return result.stderr
+
+    def assert_gated(self, tid, cid, state):
+        for command in ("approve", "done"):
+            error = self.refused(command, tid, code=7)
+            self.assertIn("%s is %s" % (cid, state), error)
+            self.assertIn("orch check run " + cid, error)
+
+    def start_run(self, cid):
+        for name in ("started", "go"):
+            (self.project / name).unlink(missing_ok=True)
+        proc = subprocess.Popen([sys.executable, str(ORCH), "check", "run", cid], env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        self.addCleanup(self.stop, proc)
+        self.wait_for(self.project / "started")
+        return proc
+
+    def stop(self, proc):
+        if proc.poll() is None:
+            proc.kill()
+        proc.communicate()
+
+    def release(self, proc, code):
+        (self.project / "go").touch()
+        out, error = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, code, (out, error))
+        return out, error
+
+    def wait_for(self, path):
+        deadline = time.monotonic() + 10
+        while not (path.exists() and (path.name != "child.pid" or path.read_text().endswith("\n"))):
+            self.assertLess(time.monotonic(), deadline, "no " + path.name)
+            time.sleep(0.02)
+
+    def assert_dead(self, pid):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.02)
+        os.kill(pid, signal.SIGKILL)
+        self.fail("child process %d survived" % pid)
+
+    def test_add_validates_and_saves_the_record(self):
+        first, second = self.add(), self.add()
+        done, failed, cancelled = self.add(), self.add(), self.add()
+        self.cli("done", done)
+        self.write_task(failed, status="failed")
+        self.cli("cancel", cancelled)
+        for args, message in (
+                ((first,), "at least 2"), ((first, first.lower()), "at least 2"),
+                ((first, "T-9999"), "no such task"), ((first, "nope"), "invalid task id"),
+                ((first, done), "already done"), ((first, failed), "already failed"),
+                ((first, cancelled), "already cancelled")):
+            self.assertIn(message, self.refused("check", "add", *args, "--run", "true"))
+        for run in ("", "  \n"):
+            self.assertIn("--run", self.refused("check", "add", first, second, "--run", run))
+        for timeout in ("0", "3601", "-1"):
+            self.assertIn("--timeout", self.refused("check", "add", first, second, "--run", "true",
+                                                    "--timeout", timeout))
+        self.refused("check", "add", first, second, code=2)
+        self.assertEqual(self.cli("check", "list").stdout, "(no checks)\n")
+
+        self.assertEqual(self.cli("check", "add", first, second, first, "--run", "-x").stdout, "C-0001\n")
+        record = json.loads((self.home / "state/checks/C-0001.json").read_text())
+        self.assertEqual(set(record), {"id", "tasks", "run", "cwd", "timeout", "from", "created",
+                                       "updated", "last"})
+        self.assertEqual((record["tasks"], record["run"], record["cwd"], record["timeout"],
+                          record["from"], record["last"]),
+                         ([first, second], "-x", "", 600, "architect", None))
+        self.assertEqual((self.events()[-1]["type"], self.events()[-1]["from"]), ("check", "architect"))
+        for timeout, cid in (("1", "C-0002"), ("3600", "C-0003")):
+            self.assertEqual(self.cli("check", "add", first, second, "--run=true",
+                                      "--timeout", timeout).stdout.strip(), cid)
+        self.assertEqual([(c["id"], c["state"]) for c in self.data("check", "list")],
+                         [("C-0001", "pending"), ("C-0002", "pending"), ("C-0003", "pending")])
+        self.assertIn("pending", self.cli("check", "list").stdout)
+        self.assertIn("not run yet", self.cli("check", "show", "c-0001").stdout)
+        for args in (("show", "C-9999"), ("rm", "C-9999"), ("run", "C-9999"), ("show", "../x")):
+            self.refused("check", *args)
+
+    def test_ids_are_never_reused_and_reset_archives_checks(self):
+        first, second, cid = self.pair(submit=False)
+        self.cli("check", "rm", cid)
+        self.assertEqual(self.events()[-1]["type"], "check")
+        self.assertEqual(self.cli("check", "add", first, second, "--run", "true").stdout, "C-0002\n")
+        self.cli("reset", "--yes")
+        archived = list((self.home / "archive").glob("*/checks/C-0002.json"))
+        self.assertEqual(len(archived), 1)
+        self.assertEqual(self.data("check", "list"), [])
+        self.assertEqual(self.pair(submit=False)[2], "C-0003")
+
+    def test_run_needs_every_member_submitted(self):
+        first, second, cid = self.pair("touch ran", submit=False)
+        self.assert_gated(first, cid, "pending")
+        error = self.refused("check", "run", cid, code=5)
+        self.assertIn("%s (queued), %s (queued)" % (first, second), error)
+        self.submit(first)
+        self.cli("claim", "codex")
+        error = self.refused("check", "run", cid, code=5)
+        self.assertIn("%s (running)" % second, error)
+        self.assertNotIn(first, error)
+        self.assertFalse((self.project / "ran").exists())
+
+    def test_gate_until_the_check_passes(self):
+        first, second, cid = self.pair("echo checking; test -f fixed")
+        self.assert_gated(first, cid, "pending")
+        result = self.cli("check", "run", cid, code=1)
+        self.assertEqual(result.stdout, "checking\nC-0001 failed (exit 1)\n")
+        record = self.check(cid)
+        self.assertEqual(record["state"], "failed")
+        last = record["last"]
+        self.assertEqual(set(last), {"outcome", "exit", "started", "finished", "attempts", "output"})
+        self.assertEqual((last["outcome"], last["exit"], last["attempts"], last["output"]),
+                         ("failed", 1, {first: 1, second: 1}, "checking\n"))
+        self.assert_gated(first, cid, "failed")
+        self.assert_gated(second, cid, "failed")
+        self.assertEqual((self.events()[-1]["type"], self.events()[-1]["text"]),
+                         ("check", "C-0001 failed (exit 1)"))
+
+        (self.project / "fixed").touch()
+        self.assertEqual(self.cli("check", "run", cid).stdout, "checking\nC-0001 passed\n")
+        self.assertEqual(self.check(cid)["state"], "passed")
+        self.assertEqual((self.home / "state/logs/C-0001.log").read_text(), "checking\n")
+        self.assertIn("Last   : passed", self.cli("check", "show", cid).stdout)
+        self.cli("approve", first)
+        # A member that is done still counts, so the other one is not locked out.
+        self.assertEqual(self.check(cid)["state"], "passed")
+        self.cli("done", second)
+        for tid in (first, second):
+            self.assertFalse(any("JOINT CHECK" in n["text"] for n in self.task(tid).get("notes", [])))
+
+    def test_every_check_on_a_task_must_pass(self):
+        first, second, one = self.pair()
+        two = self.cli("check", "add", first, second, "--run", "false").stdout.strip()
+        self.cli("check", "run", one)
+        self.cli("check", "run", two, code=1)
+        error = self.refused("approve", first, code=7)
+        self.assertIn("%s is failed" % two, error)
+        self.assertNotIn(one, error)
+
+    def test_rework_makes_the_check_stale(self):
+        first, second, cid = self.pair()
+        self.cli("check", "run", cid)
+        # Rejected but not claimed yet: attempts have not moved, the status has.
+        self.cli("reject", first, "--note", "fix")
+        self.assertEqual(self.task(first)["attempts"], 1)
+        self.assertEqual(self.check(cid)["state"], "stale")
+        self.assert_gated(second, cid, "stale")
+        self.assert_gated(first, cid, "stale")
+        self.submit(first)
+        self.assertEqual(self.check(cid)["state"], "stale")
+        self.assert_gated(second, cid, "stale")
+        self.cli("check", "run", cid)
+        self.cli("approve", second)
+        self.cli("approve", first)
+
+    def test_force_skips_the_gate_and_says_so(self):
+        first, second, cid = self.pair("false")
+        other = self.cli("check", "add", first, second, "--run", "true").stdout.strip()
+        self.cli("check", "run", cid, code=1)
+        self.cli("approve", first, "--force", "--note", "Accepted as is")
+        self.cli("done", second, "--force", "--from", "user")
+        for tid, author in ((first, "architect"), (second, "user")):
+            task = self.task(tid)
+            self.assertEqual(task["status"], "done")
+            skipped = [(n["from"], n["text"]) for n in task["notes"] if "JOINT CHECK" in n["text"]]
+            self.assertEqual(skipped, [(author, "JOINT CHECK SKIPPED: " + cid),
+                                       (author, "JOINT CHECK SKIPPED: " + other)])
+        # The record of a skip is history, not the next instruction.
+        self.cli("requeue", second)
+        self.cli("claim", "codex")
+        # The same call bin/worker makes to build a prompt.
+        script = ("import runpy, sys; e = runpy.run_path(sys.argv[1]); "
+                  "e['print_prompt_task'](e['load_task'](sys.argv[2]))")
+        prompt = subprocess.run([sys.executable, "-c", script, str(ORCH), second], env=self.env,
+                                capture_output=True, text=True, check=True, timeout=10).stdout
+        self.assertIn("Continue the original brief", prompt)
+        self.assertIn("Joint check: C-0001 [stale] with %s: false" % first, prompt)
+
+    def test_member_reworked_while_the_command_runs(self):
+        first, second, cid = self.pair(self.HOLD, "--timeout", "30")
+        for resubmit in (False, True):
+            with self.subTest(resubmit=resubmit):
+                proc = self.start_run(cid)
+                self.cli("reject", first, "--note", "fix")
+                if resubmit:
+                    self.submit(first)
+                before = self.task(first)["attempts"] - (1 if resubmit else 0)
+                out, error = self.release(proc, 1)
+                self.assertNotIn("passed", out)
+                self.assertIn("stale", error)
+                record = self.check(cid)
+                self.assertEqual((record["state"], record["last"]["outcome"]), ("stale", "passed"))
+                self.assertEqual(record["last"]["attempts"][first], before)
+                self.assertNotIn("passed", self.events()[-1]["text"])
+                self.assert_gated(second, cid, "stale")
+                if not resubmit:
+                    self.submit(first)
+
+    def test_board_is_usable_while_a_check_runs(self):
+        first, second, cid = self.pair(self.HOLD, "--timeout", "30")
+        proc = self.start_run(cid)
+        third = self.add()
+        self.cli("note", first, "still reviewing")
+        self.assertEqual(len(self.data("list")), 3)
+        self.assertEqual(self.data("snapshot")["checks"][0]["state"], "pending")
+        self.cli("claim", "codex")
+        self.cli("submit", third)
+        self.assertIsNone(proc.poll())
+        out, _ = self.release(proc, 0)
+        self.assertEqual(out, "C-0001 passed\n")
+
+    def test_check_removed_while_it_runs_saves_nothing(self):
+        first, second, cid = self.pair(self.HOLD, "--timeout", "30")
+        proc = self.start_run(cid)
+        self.cli("check", "rm", cid)
+        before = self.snapshot()
+        (self.project / "go").touch()
+        out, error = proc.communicate(timeout=20)
+        self.assertEqual((proc.returncode, out), (1, ""), error)
+        self.assertIn("removed", error)
+        self.assertEqual(self.snapshot().keys() - {"project/go"}, before.keys() - {"project/go"})
+        self.assertFalse((self.home / "state/logs/C-0001.log").exists())
+
+    def test_timeout_kills_child_processes(self):
+        first, second, cid = self.pair("echo begin; sleep 30 & echo $! > child.pid; wait",
+                                       "--timeout", "1")
+        result = self.cli("check", "run", cid, code=1)
+        self.assertEqual(result.stdout, "begin\nC-0001 failed (timeout)\n")
+        self.assert_dead(int((self.project / "child.pid").read_text()))
+        record = self.check(cid)
+        self.assertEqual((record["state"], record["last"]["outcome"], record["last"]["exit"]),
+                         ("failed", "timeout", None))
+        self.assert_gated(first, cid, "failed")
+
+    def test_interrupting_a_run_kills_child_processes(self):
+        first, second, cid = self.pair("touch started; sleep 30 & echo $! > child.pid; wait",
+                                       "--timeout", "30")
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=signum):
+                (self.project / "child.pid").unlink(missing_ok=True)
+                proc = self.start_run(cid)
+                self.wait_for(self.project / "child.pid")
+                proc.send_signal(signum)
+                _, error = proc.communicate(timeout=20)
+                self.assertEqual(proc.returncode, 130, error)
+                self.assert_dead(int((self.project / "child.pid").read_text()))
+                self.assertIsNone(self.check(cid)["last"])
+
+    def test_output_is_cut_to_a_tail_and_the_log_is_whole(self):
+        script = "import sys; sys.stdout.write('start' + '\\u754c' * 8000 + 'end'); sys.stderr.write('!')"
+        (self.project / "noisy.py").write_text(script)
+        first, second, cid = self.pair('PYTHONIOENCODING=utf-8 "%s" noisy.py' % sys.executable)
+        self.cli("check", "run", cid)
+        output = self.check(cid)["last"]["output"]
+        self.assertLessEqual(len(output.encode("utf-8")), 16384)
+        self.assertGreater(len(output.encode("utf-8")), 16000)
+        self.assertNotIn("start", output)
+        self.assertNotIn("\ufffd", output)
+        self.assertIn("end", output)
+        log = (self.home / "state/logs/C-0001.log").read_text(encoding="utf-8")
+        self.assertIn("start", log)
+        self.assertEqual(log.count("\u754c"), 8000)
+
+    def test_cwd_and_stdin(self):
+        inside = self.project / "web"
+        inside.mkdir()
+        outside = self.home / "outside"
+        outside.mkdir()
+        (self.project / "link").symlink_to(outside)
+        first, second = self.add(), self.add()
+        for cwd in ("..", "web/../..", str(outside), "link", "link/deeper"):
+            with self.subTest(cwd=cwd):
+                self.assertIn("inside the project", self.refused(
+                    "check", "add", first, second, "--run", "true", "--cwd", cwd))
+        self.submit(first)
+        self.submit(second)
+        cid = self.cli("check", "add", first, second, "--run", "cat; pwd -P", "--cwd", "web").stdout.strip()
+        self.assertEqual(self.cli("check", "run", cid, stdin="typed\n").stdout,
+                         "%s\n%s passed\n" % (inside, cid))
+        # A link swapped in after the check was added is refused at run time.
+        inside.rmdir()
+        self.assertIn("does not exist", self.refused("check", "run", cid))
+        inside.symlink_to(outside)
+        self.assertIn("inside the project", self.refused("check", "run", cid))
+
+    def test_dependencies_between_members_are_refused(self):
+        first = self.add()
+        middle = self.add("--deps", first)
+        last = self.add("--deps", middle)
+        other = self.add()
+        for pair in ((first, middle), (middle, first), (first, last)):
+            error = self.refused("check", "add", *pair, "--run", "true")
+            self.assertIn("could never start", error)
+        self.cli("check", "add", last, other, "--run", "true")
+        # Direct and through another task, in either direction.
+        for tid, deps in ((other, last), (other, middle + "," + last), (last, other)):
+            error = self.refused("edit", tid, "--deps", deps)
+            self.assertIn("C-0001", error)
+            self.assertIn("could never start", error)
+        bridge = self.add("--deps", other)
+        self.assertIn("C-0001", self.refused("edit", middle, "--deps", bridge))
+        # A task that only waits for the members is fine.
+        self.add("--deps", last + "," + other)
+        self.cli("edit", other, "--deps", first)
+        # Only a dangling dependency lets a new task join two members.
+        following = "T-%04d" % (int(self.add()[2:]) + 1)
+        self.cli("edit", other, "--deps", "")
+        self.write_task(other, deps=[following])
+        error = self.refused("add", "--to", "codex", "--title", "Bridge", "--deps", last)
+        self.assertIn("could never start", error)
+
+    def test_workers_cannot_add_run_or_remove(self):
+        first, second, cid = self.pair("touch ran")
+        worker = {"ORCH_AGENT": "codex"}
+        for args in (("add", first, second, "--run", "true"), ("run", cid), ("rm", cid)):
+            before = self.snapshot()
+            error = self.cli("check", *args, code=1, env=worker).stderr
+            self.assertIn("workers cannot", error)
+            self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.data("check", "list", env=worker)[0]["id"], cid)
+        self.assertEqual(self.data("check", "show", cid, env=worker)["state"], "pending")
+        for command in ("approve", "done"):
+            before = self.snapshot()
+            error = self.cli(command, first, "--force", code=7, env=worker).stderr
+            self.assertIn("workers cannot skip", error)
+            self.assertEqual(self.snapshot(), before)
+
+    def test_removing_a_member(self):
+        first, second, third = self.add(), self.add(), self.add()
+        cid = self.cli("check", "add", first, second, third, "--run", "true").stdout.strip()
+        error = self.refused("rm", first)
+        self.assertIn(cid, error)
+        self.assertIn("--force", error)
+        self.cli("rm", first, "--force")
+        self.assertEqual(self.check(cid)["tasks"], [second, third])
+        self.cli("rm", second, "--force")
+        self.assertEqual(self.data("check", "list"), [])
+        self.assertIn("removed", self.events()[-2]["text"])
+        self.assertEqual(self.events()[-2]["type"], "check")
+        self.cli("done", third)
+
+    def test_show_and_snapshot(self):
+        first, second, third = self.add(), self.add(), self.add()
+        self.cli("check", "add", first, second, third, "--run", "make contract")
+        line = "Joint check: C-0001 [pending] with %s, %s: make contract\n" % (second, third)
+        self.assertIn(line, self.cli("show", first).stdout)
+        self.assertNotIn("Joint check", self.cli("show", self.add()).stdout)
+        self.assertNotIn("checks", self.task(first))
+        snapshot = self.data("snapshot")
+        self.assertEqual(snapshot["schema"], 1)
+        self.assertEqual(snapshot["checks"], self.data("check", "list"))
+        self.assertEqual(snapshot["checks"][0]["state"], "pending")
+
+    def test_board_without_a_checks_folder(self):
+        tid = self.add()
+        (self.home / "state/checks").rmdir()
+        self.assertNotIn("Joint check", self.cli("show", tid).stdout)
+        self.assertFalse((self.home / "state/checks").exists())
+        self.submit(tid)
+        self.assertEqual(self.data("snapshot")["checks"], [])
+        self.assertEqual(self.data("check", "list"), [])
+        self.cli("edit", self.add(), "--deps", tid)
+        self.cli("approve", tid)
+
+    def test_api_and_client_that_pass_alone_but_break_together(self):
+        def write(name, source):
+            (self.project / name).write_text(source)
+
+        def own_check(name):
+            subprocess.run([sys.executable, name], cwd=self.project, check=True, timeout=10,
+                           env=dict(self.env, PYTHONDONTWRITEBYTECODE="1"))
+
+        write("api.py", "def profile():\n    return {'user_name': 'Ada'}\n")
+        write("test_api.py", "from api import profile\nassert profile()['user_name'] == 'Ada'\n")
+        write("client.py", "def greet(data):\n    return 'Hi ' + data['username']\n")
+        write("test_client.py",
+              "from client import greet\nassert greet({'username': 'Ada'}) == 'Hi Ada'\n")
+        write("contract.py", "from api import profile\nfrom client import greet\n"
+                             "assert greet(profile()) == 'Hi Ada'\n")
+
+        api = self.add("--title", "Profile API", "--files", "api.py,test_api.py")
+        client = self.add("--title", "Profile client", "--files", "client.py,test_client.py")
+        cid = self.cli("check", "add", api, client, "--run",
+                       'PYTHONDONTWRITEBYTECODE=1 "%s" contract.py' % sys.executable).stdout.strip()
+        for tid, name in ((api, "test_api.py"), (client, "test_client.py")):
+            own_check(name)
+            self.submit(tid)
+
+        result = self.cli("check", "run", cid, code=1)
+        self.assertIn("KeyError", result.stdout)
+        self.assertIn("C-0001 failed (exit 1)", result.stdout)
+        self.assert_gated(api, cid, "failed")
+        self.assert_gated(client, cid, "failed")
+
+        self.cli("reject", client, "--note", "The API sends user_name")
+        self.assert_gated(api, cid, "stale")
+        self.cli("claim", "codex")
+        write("client.py", "def greet(data):\n    return 'Hi ' + data['user_name']\n")
+        write("test_client.py",
+              "from client import greet\nassert greet({'user_name': 'Ada'}) == 'Hi Ada'\n")
+        own_check("test_client.py")
+        self.cli("submit", client, "--result", "Reads user_name")
+
+        self.assertEqual(self.cli("check", "run", cid).stdout, "C-0001 passed\n")
+        self.cli("approve", api)
+        self.cli("approve", client)
+        self.assertEqual([self.task(t)["status"] for t in (api, client)], ["done", "done"])
 
 
 if __name__ == "__main__":

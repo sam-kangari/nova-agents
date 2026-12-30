@@ -1,4 +1,5 @@
 """Reads the file based board and turns it into rows. Nothing here draws or writes."""
+import datetime
 import json
 import math
 import os
@@ -19,6 +20,14 @@ AGENT_ID = re.compile(r"[a-z][a-z0-9_-]{0,15}\Z")
 RESERVED = ("architect", "claude", "user", "any", "all")
 MAX_AGENTS = 8
 STALE_AFTER, LEAD_STALE_AFTER = 90, 900  # seconds without a heartbeat
+HISTORY = TABS.index("HISTORY")
+PAST = ("done", "failed", "cancelled")  # what History lists; failed is also in ISSUES
+CONTINUABLE = ("review", "done", "failed", "blocked", "cancelled")
+NOTE_LABELS = (("CHANGES REQUESTED:", "Sent back"), ("FOLLOW UP:", "Follow up"),
+               ("BLOCKED:", "Blocked"), ("APPROVED:", "Approved"))
+HANDS_IN = ("review", "done", "failed")  # a run that ends like this hands in a result
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+WEEKDAYS = "Mon Tue Wed Thu Fri Sat Sun".split()
 
 
 def workers():
@@ -102,23 +111,55 @@ def read_json(path, default=None):
 
 
 def number(value, default=0):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else default
+    """A number that is safe to do sums and dates with: not huge, infinite or nan."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and -1e11 < value < 1e11:
+        return value
+    return default
+
+
+def words(value):
+    return value if isinstance(value, str) else ""
+
+
+def report(value):
+    """A run's latest progress report, or None when it is not a believable one."""
+    if not isinstance(value, dict):
+        return None
+    step, total = value.get("step"), value.get("total")
+    if type(step) is not int or type(total) is not int or not (0 <= step <= total <= 100 and total >= 1):
+        return None
+    return {"step": step, "total": total, "text": " ".join(words(value.get("text")).split())}
+
+
+def _run(run):
+    out = dict(run)
+    for key in ("agent", "model", "effort", "outcome", "result"):
+        out[key] = words(run.get(key))
+    out["agent"] = ident(out["agent"])
+    out["progress"] = report(run.get("progress"))
+    out["open"] = run.get("finished") is None
+    return out
 
 
 def normalise(task):
     """Give every field the dashboard reads a safe type."""
     t = dict(task)
-    for key in ("id", "title", "body", "result", "cwd", "accept", "model", "model_override", "run_effort"):
+    for key in ("id", "title", "cwd", "accept", "model", "model_override", "run_effort"):
         t[key] = str(t.get(key) or "")
-    t["status"] = t.get("status") if t.get("status") in TAB_OF else "queued"
+    for key in ("body", "result"):
+        t[key] = words(t.get(key))
+    status = t.get("status")
+    t["status"] = status if isinstance(status, str) and status in TAB_OF else "queued"
     t["to"] = ident(str(t.get("to") or "any"))
     t["from"] = ident(str(t.get("from") or "user"))
     t["effort"] = str(t.get("effort") or "medium")
     t["priority"] = number(t.get("priority"), 2)
     runs = t.get("runs")
-    if not runs and t.get("started") is not None:
-        runs = [{"started": t["started"], "finished": t.get("finished")}]
-    t["runs"] = [run for run in runs if isinstance(run, dict)] if isinstance(runs, list) else []
+    if not runs and t.get("started") is not None:  # an old board kept only the task's own times
+        runs = [{"started": t["started"], "finished": t.get("finished"), "agent": t["to"],
+                 "model": t["model"], "effort": t["run_effort"] or t["effort"],
+                 "outcome": "" if t["status"] == "running" else t["status"]}]
+    t["runs"] = [_run(run) for run in runs if isinstance(run, dict)] if isinstance(runs, list) else []
     for key in ("created", "updated", "started", "finished"):
         t[key] = number(t.get(key))
     if "order" in t:
@@ -127,7 +168,9 @@ def normalise(task):
             t.pop("order", None)
     for key in ("deps", "files"):
         t[key] = [str(x) for x in t.get(key) or []] if isinstance(t.get(key), list) else []
-    t["notes"] = [n for n in t.get("notes") or [] if isinstance(n, dict)] if isinstance(t.get("notes"), list) else []
+    notes = t.get("notes")
+    t["notes"] = [{"from": words(n.get("from")), "ts": number(n.get("ts")), "text": words(n.get("text"))}
+                  for n in (notes if isinstance(notes, list) else []) if isinstance(n, dict) and words(n.get("text"))]
     return t
 
 
@@ -261,7 +304,8 @@ def claude_model(session):
         return None, None
 
 
-def task_time(task, now):
+def spent(task, now):
+    """(seconds, runs counted) of agent time on one task."""
     seconds = count = 0
     for run in task["runs"]:
         start = number(run.get("started"), None)
@@ -270,7 +314,29 @@ def task_time(task, now):
             continue
         seconds += max(0, (now if end is None else end) - start)
         count += 1
+    return seconds, count
+
+
+def task_time(task, now):
+    seconds, count = spent(task, now)
     return "%s in %d %s" % (duration(seconds, spaced=True), count, "run" if count == 1 else "runs")
+
+
+def task_step(task):
+    """The progress report of the run that is going on now, or None."""
+    if not task or task["status"] != "running" or not task["runs"] or not task["runs"][-1]["open"]:
+        return None
+    return task["runs"][-1]["progress"]
+
+
+def step_fraction(step):
+    """Step N is under way, so N - 1 are finished: a running task never shows a full bar."""
+    return max(0, min(step["step"] - 1, step["total"] - 1)) / step["total"]
+
+
+def step_label(step):
+    text = "step %d/%d" % (step["step"], step["total"])
+    return text + ": " + step["text"] if step["text"] else text
 
 
 def duration(seconds, spaced=False):
@@ -298,13 +364,20 @@ def _order(t):
     return (1, 0, -(t["finished"] if t["status"] in ("done", "cancelled") and t["finished"] else t["updated"]), t["id"])
 
 
+def ended_at(task):
+    return task["finished"] or task["updated"] or task["created"]
+
+
 def groups(tasks):
-    """The five overview tabs."""
+    """The five overview tabs. History runs newest first by the time each task ended."""
     out = [[] for _ in TABS]
     for t in tasks:
         out[TAB_OF[t["status"]]].append(t)
+        if t["status"] in PAST and TAB_OF[t["status"]] != HISTORY:
+            out[HISTORY].append(t)
     for bucket in out:
         bucket.sort(key=_order)
+    out[HISTORY].sort(key=lambda t: (ended_at(t), t["created"], t["id"]), reverse=True)
     return out
 
 
@@ -480,3 +553,131 @@ def spark(bins):
 
 def age(ts, now=None):
     return duration((now or time.time()) - ts) if ts else "-"
+
+
+# ---------------------------------------------------------------- history and conversations
+
+
+def matches(task, query):
+    """Whether the History filter finds this task."""
+    text = task.get("_search")
+    if text is None:  # tasks are read again only when their file changes
+        parts = [task["id"], task["title"], task["body"], task["result"], task["to"], task["status"]]
+        for run in task["runs"]:
+            parts += [run["result"], run["agent"]]
+        text = task["_search"] = "\n".join(parts).casefold()
+    return query.strip().casefold() in text
+
+
+def local_time(ts):
+    if ts <= 0:
+        return None
+    try:
+        return time.localtime(ts)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def day_label(ts, now):
+    at = local_time(ts)
+    if not at:
+        return "No date"
+    day = datetime.date(at.tm_year, at.tm_mon, at.tm_mday)
+    today = datetime.date.fromtimestamp(now)
+    if day == today:
+        return "Today"
+    if day == today - datetime.timedelta(days=1):
+        return "Yesterday"
+    if day.year == today.year:
+        return "%s, %s %d" % (WEEKDAYS[day.weekday()], MONTHS[day.month - 1], day.day)
+    return "%s %d, %d" % (MONTHS[day.month - 1], day.day, day.year)
+
+
+def stamp(ts, now):
+    """The clock time, with the date when it was not today. Empty when unknown."""
+    at = local_time(ts)
+    if not at:
+        return ""
+    clock = "%02d:%02d" % (at.tm_hour, at.tm_min)
+    day = day_label(ts, now)
+    if day == "Today":
+        return clock
+    return "%s %d %s" % (MONTHS[at.tm_mon - 1], at.tm_mday, clock)
+
+
+def split_note(text):
+    for prefix, label in NOTE_LABELS:
+        if text.startswith(prefix):
+            return label, text[len(prefix):].strip()
+    return "Note", text.strip()
+
+
+def stop_reason(task, events):
+    """Why a cancelled task was stopped: "" for no reason given, None when nothing says."""
+    if task["status"] != "cancelled":
+        return ""
+    for event in reversed(events):
+        if event.get("type") == "cancel" and event.get("task") == task["id"]:
+            text = words(event.get("text"))
+            return task["result"] or text[11:] if text.startswith("cancelled: ") else ""
+    return None
+
+
+def _cut_from(part, whole):
+    """The engine cuts a long run result and ends it with a line "(cut)"."""
+    kept = part.rstrip()
+    return kept.endswith("(cut)") and whole.startswith(kept[:-len("(cut)")].rstrip())
+
+
+def _results(task, is_reason):
+    """(the text each run handed in, the task's result when no run can hold it).
+    Older boards keep only task["result"], from the last run that handed something in."""
+    out = [run["result"] for run in task["runs"]]
+    last = task["result"].strip()
+    if not last or is_reason:
+        return out, ""
+    for i in range(len(out) - 1, -1, -1):
+        if out[i].strip() == last:
+            return out, ""
+        if _cut_from(out[i], last):
+            out[i] = task["result"]
+            return out, ""
+    # every run but the one going on now, even one an old board never closed
+    finished = [i for i, run in enumerate(task["runs"])
+                if not (run["open"] and task["status"] == "running" and i == len(out) - 1)]
+    handed = [i for i in finished if task["runs"][i]["outcome"] in HANDS_IN]
+    target = (handed or finished)[-1:]
+    if target and not out[target[0]]:
+        out[target[0]] = task["result"]
+        return out, ""
+    return out, task["result"]
+
+
+def conversation(task, events, now):
+    """The brief, then every run and note, oldest first."""
+    reason = stop_reason(task, events)
+    # None means a cancelled task whose result may be the reason it was stopped
+    results, loose = _results(task, bool(reason) or reason is None)
+    if reason is None and task["result"] and not any(r.strip() == task["result"].strip() for r in results):
+        loose = task["result"]
+    out, at = [], 0
+    for i, run in enumerate(task["runs"]):
+        start = number(run.get("started"), None)
+        end = number(run.get("finished"), None)
+        live = task["status"] == "running" and i == len(task["runs"]) - 1 and run["open"]
+        seconds = None
+        if start is not None and (end is not None or live):
+            seconds = max(0, (now if end is None else end) - start)
+        # a finished run sits where it ended, after what was said while it ran
+        at = float("inf") if live else end if end is not None else start if start is not None else at
+        out.append({"kind": "run", "ts": at, "number": i + 1, "agent": run["agent"], "model": run["model"],
+                    "effort": run["effort"], "seconds": seconds, "outcome": run["outcome"],
+                    "text": results[i], "live": live})
+    if loose:
+        out.append({"kind": "result", "ts": ended_at(task), "text": loose})
+    for note in task["notes"]:
+        label, text = split_note(note["text"])
+        out.append({"kind": "note", "ts": note["ts"], "label": label, "from": ident(note["from"]), "text": text})
+    out.sort(key=lambda entry: entry["ts"])
+    brief = {"kind": "brief", "ts": task["created"], "from": task["from"], "text": task["body"]}
+    return [brief] + out

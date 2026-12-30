@@ -8,10 +8,12 @@ ENTER = ("\n", "\r", curses.KEY_ENTER)
 ESC = "\x1b"
 BACKSPACE = ("\x7f", "\x08", curses.KEY_BACKSPACE)
 SAVE = "\x13"  # Ctrl-S
+EDITOR = "\x05"  # Ctrl-E
 
 
 class Field:
-    """kind is 'text', 'choice' or 'body' (long text edited in $EDITOR)."""
+    """kind is 'text', 'choice', 'body' (long text edited in $EDITOR) or 'message'
+    (typed in place, Enter starts a new line, Ctrl-E opens $EDITOR)."""
 
     def __init__(self, key, label, value="", kind="text", choices=(), hint=""):
         self.key, self.label, self.kind, self.hint = key, label, kind, hint
@@ -25,7 +27,7 @@ class Field:
 
     @property
     def changed(self):
-        if self.kind == "body":
+        if self.kind in ("body", "message"):
             return self.value.rstrip("\n") != self.initial.rstrip("\n")
         if self.kind == "text":
             return self.value.strip() != self.initial.strip()
@@ -41,7 +43,7 @@ class Field:
                 step = -1 if key == curses.KEY_LEFT else 1
                 self.value = self.choices[(self.choices.index(self.value) + step) % len(self.choices)]
             return
-        if self.kind != "text":
+        if self.kind not in ("text", "message"):
             return
         v, c = self.value, self.cursor
         if key == curses.KEY_LEFT:
@@ -59,6 +61,8 @@ class Field:
             self.value = v[:c] + v[c + 1:]
         elif key == "\x15":  # Ctrl-U
             self.value, self.cursor = "", 0
+        elif self.kind == "message" and key in ENTER:
+            self.value, self.cursor = v[:c] + "\n" + v[c:], c + 1
         elif isinstance(key, str) and key.isprintable():
             self.value, self.cursor = v[:c] + key + v[c:], c + len(key)
 
@@ -66,8 +70,10 @@ class Field:
 class Form:
     """submit(form) returns None to close, or an error to show and stay open."""
 
-    def __init__(self, title, fields, submit, note="", quick=False, edit_text=None, on_change=None):
+    def __init__(self, title, fields, submit, note="", quick=False, edit_text=None, on_change=None,
+                 action="Save"):
         self.title, self.fields, self.submit, self.note = title, fields, submit, note
+        self.action = action          # what the button and Ctrl-S do
         self.quick = quick            # one line prompt: Enter submits, no Save row
         self.edit_text = edit_text    # text -> new text or None
         self.on_change = on_change    # (form, field) after a value changes
@@ -85,6 +91,16 @@ class Form:
         self.error = self.submit(self) or ""
         return not self.error
 
+    def _edit(self, field):
+        if not self.edit_text:
+            return
+        text = self.edit_text(field.value)
+        if text is None:
+            self.error = "editor failed; set $EDITOR to a working editor"
+        else:
+            field.set(text.rstrip("\n") if field.kind == "message" else text)
+            self.error = ""
+
     def key(self, key):
         """True when the form is finished."""
         if key in (ESC, "\x03"):
@@ -96,16 +112,13 @@ class Form:
             self.index = (self.index + 1) % self.rows
         elif key in (curses.KEY_BTAB, curses.KEY_UP):
             self.index = (self.index - 1) % self.rows
-        elif key in ENTER:
+        elif field and field.kind == "message" and key == EDITOR:
+            self._edit(field)
+        elif key in ENTER and not (field and field.kind == "message"):
             if field is None or self.quick:
                 return self._save()
             if field.kind == "body":
-                if self.edit_text:
-                    text = self.edit_text(field.value)
-                    if text is None:
-                        self.error = "editor failed; set $EDITOR to a working editor"
-                    else:
-                        field.value, self.error = text, ""
+                self._edit(field)
             else:
                 self.index += 1
         elif field:
@@ -137,7 +150,7 @@ class Form:
         for i in range(start, min(self.rows, start + room)):
             focus = i == self.index
             if i == len(self.fields):
-                canvas.put(row, x + 2 + label_w + 1, "[ Save ]", "sel" if focus else "title")
+                canvas.put(row, x + 2 + label_w + 1, "[ %s ]" % self.action, "sel" if focus else "title")
                 row += 1
                 continue
             field = self.fields[i]
@@ -148,12 +161,13 @@ class Form:
                 canvas.put(row, col, ui.clip(ui.one_line(text), value_w), "sel" if focus else 0)
             elif field.kind == "body":
                 count = len(field.value.rstrip("\n").split("\n")) if field.value.strip() else 0
-                text = "%d lines%s" % (count, " (changed)" if field.changed else "")
-                canvas.put(row, col, ui.clip(text + "  Enter opens editor", value_w), "sel" if focus else 0)
+                text = "%d lines%s  Enter opens editor" % (count, " (changed)" if field.changed else "")
+                canvas.put(row, col, ui.clip(text, value_w), "sel" if focus else 0)
             else:
                 self._draw_text(canvas, row, col, value_w, field, focus)
             row += 1
-        hint = "Enter send  Esc cancel" if self.quick else "Ctrl-S save  Esc cancel  Tab next"
+        hint = "Enter send  Esc cancel" if self.quick else \
+            "Ctrl-S %s  Esc cancel  Tab next" % self.action.lower()
         if errors:
             for i, line in enumerate(errors):
                 canvas.put(y + box_h - 1 - lines + i, x + 2, line, "err", box_w - 4)
@@ -164,7 +178,9 @@ class Form:
 
     @staticmethod
     def _draw_text(canvas, row, col, size, field, focus):
-        value, cursor = field.value, field.cursor
+        # one cell line: a new line or tab shows as a mark or a space, so the cursor stays right
+        value = "".join("\u21b5" if ch == "\n" else ch if ch.isprintable() else " " for ch in field.value)
+        cursor = field.cursor
         if not focus:
             canvas.put(row, col, ui.clip(value, size), 0)
             return

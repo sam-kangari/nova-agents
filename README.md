@@ -177,12 +177,13 @@ Limits to keep in mind:
 
 ## Dashboard keys
 
-The default view shows team status, progress bar, grouped task tabs, agent cards (or table), and live details/feed (`b` switches to the classic kanban board):
+The default view shows team status, progress bar, grouped task tabs, agent cards (or table), and live details/feed (`b` switches to the classic kanban board). `HISTORY` lists finished tasks by day, and running tasks show the step their agent reports:
 
 | Keys | Action |
 |---|---|
 | `1`-`5`, arrows / `hjkl`, `Tab`, `0` | Switch status tabs (`QUEUED`, `RUNNING`, `REVIEW`, `ISSUES`, `HISTORY`), select, auto-follow |
-| `Enter` / `Esc` | Open full task detail, press `Enter` again for live worker log, `Esc` to go back |
+| `Enter` / `Esc` | Open the task as a conversation, press `Enter` again for live worker log, `Esc` to go back |
+| `/` in `HISTORY` / `C` | Filter finished tasks / continue a finished or stopped task with a message |
 | `n` / `e` | Create a new task / edit selected task (body opens `$EDITOR`) |
 | `+` / `-` | Raise or lower selected task effort (`low`, `medium`, `high`) |
 | `a` / `r` in review | Approve / send back with a note (`R` also works) |
@@ -229,6 +230,8 @@ you --goal--> architect (claude / codex / gemini)
 2. Each `bin/worker` loop claims ready tasks, builds a prompt from `prompts/<agent>.md` plus the task and inbox, and runs the worker CLI headless.
 3. Worker output streams to the pane and `state/logs/T-XXXX.log`; the `## RESULT` section is submitted for review.
 4. The architect inspects the result and runs `orch approve` or `orch reject`.
+
+When parallel tasks meet at a boundary (for example, an API task `T-0001` and a client task `T-0002`), tie them to a shared integration command with `orch check add T-0001 T-0002 --run "npm run test:e2e"`. Once both tasks reach `review`, run `orch check run C-0001`; `orch approve` blocks on either task until the check passes on their latest runs.
 
 Task lifecycle: `queued -> running -> review -> done` (or `blocked`, `failed`, `cancelled`). See [docs/architecture.md](docs/architecture.md) and [docs/commands.md](docs/commands.md) for full details.
 

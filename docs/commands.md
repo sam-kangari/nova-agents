@@ -53,7 +53,7 @@ List tasks on the board. By default, shows open tasks (`queued`, `running`, `rev
 - `--json`: output a JSON array of matching task objects.
 
 #### `orch show ID [--json]`
-The `Time` line shows agent time across all runs and the number of runs. A `Progress` line shows the latest run's reported step when one exists. Full task details include status, owner, priority, effort, model, working directory, dependencies, owned files, acceptance criteria, body, notes, `## RESULT`, and log path. `orch status` also shows running tasks' reported steps and elapsed time. Without a report it shows that it is waiting, with no estimated percentage.
+The `Time` line shows agent time across all runs and the number of runs. A `Progress` line shows the latest run's reported step when one exists. If the task belongs to any joint check, `orch show` prints `Joint check: C-0001 [pending] with T-0002: CMD` (and workers see the same line in their prompt). Full task details include status, owner, priority, effort, model, working directory, dependencies, owned files, acceptance criteria, body, notes, `## RESULT`, and log path. `orch status` also shows running tasks' reported steps and elapsed time. Without a report it shows that it is waiting, with no estimated percentage.
 
 #### `orch tail ID [-n N]`
 Print the last `N` lines (default `40`) of `state/logs/ID.log`.
@@ -67,18 +67,19 @@ Show agent time by lane and for the whole board. Agent time adds up the time spe
 Use `--json` for per-lane and overall metrics (`done`, `failed`, `review`, `queued`, `rework`, `avg_seconds`, `busy_seconds`) and a 24-hour completion histogram (`per_hour`, oldest hour first). `rework` counts `reject` events.
 
 #### `orch reset --yes`
-Run this in the terminal once all running tasks finish. It refuses while any task is running. The command moves the board and its time history to `.orchestra/archive/YYYYMMDD-HHMMSS/` and starts a clean board at zero agent time. Nothing is deleted. `--yes` is required. Keeps `state/.lock`, `state/.counter`, and `state/team.json` in place.
+Run this in the terminal once all running tasks finish. It refuses while any task is running. The command moves the board, joint checks, and time history to `.orchestra/archive/YYYYMMDD-HHMMSS/` and starts a clean board at zero agent time. Nothing is deleted. `--yes` is required. Keeps `state/.lock`, `state/.counter`, and `state/team.json` in place.
 
 #### `orch snapshot --json [--events N]`
 Read the board, config, agent registry, heartbeats, team status, and recent events under the board lock (`state/.lock`) and print one JSON object (`schema: 1`).
 - `--json` is required.
 - `--events N`: number of recent events to include (`0` to `1000`, default `100`, newest last; exits `1` if out of range).
-- Returns `{"schema", "now", "project", "team", "architect", "agents", "tasks", "counts", "config", "events"}`:
+- Returns `{"schema", "now", "project", "team", "architect", "agents", "tasks", "checks", "counts", "config", "events"}`:
   - `project`: `{"name", "root"}` resolved from `ORCH_PROJECT_ROOT`.
   - `team`: same structure as `orch team --json`.
   - `architect`: `orch architect --json` fields plus `heartbeat` (`null` if absent) and `chats` (the array returned by `orch architect-chat list --json`). Older engines omit `chats`; clients should hide chat history in that case.
   - `agents`: `orch agent --json` entries, each with `heartbeat` (`null` if absent) and `models` (`low`, `medium`, `high`).
   - `tasks`: valid task objects sorted by `id` (unreadable or invalid task files are skipped rather than failing).
+  - `checks`: joint check records sorted by `id`, each including its computed `state` (`pending`, `stale`, `passed`, or `failed`).
   - `counts`: counts for every status (`queued`, `running`, `review`, `blocked`, `done`, `failed`, `cancelled`).
   - `config`: same structure as `orch config --json`.
 
@@ -90,7 +91,7 @@ Create a new `queued` task and print its generated `T-XXXX` ID.
 - `--title TITLE`: short task title.
 - `--body TEXT|-`: task instructions (`-` reads from stdin).
 - `--body-file PATH`: read body from a file.
-- `--deps ID,...`: comma-separated task IDs that must reach `done` before this task can be claimed.
+- `--deps ID,...`: comma-separated task IDs that must reach `done` before this task can be claimed. Refused if it would make two members of the same joint check depend on each other directly or transitively.
 - `--files PATH,...`: comma-separated file paths or globs owned by this task.
 - `--cwd DIR`: subdirectory relative to `ORCH_PROJECT_ROOT` where the worker runs. A folder outside the project, also through a link, blocks the task.
 - `--accept TEXT`: acceptance criteria and verification commands.
@@ -103,7 +104,7 @@ Create a new `queued` task and print its generated `T-XXXX` ID.
 Modify fields on an existing task. Only the flags you pass are changed; passing an empty string `""` clears `deps`, `files`, `cwd`, `accept`, or `model` (`model_override`). Emits an `edit` event.
 - Allowed on any status except `running` (exits `1` if `running`; cancel the task first).
 - Supported flags: `--title`, `--body`, `--body-file`, `--to`, `--priority`, `--effort`, `--model`, `--deps`, `--files`, `--cwd`, `--accept`.
-- `--deps` validates that every referenced ID exists and rejects self-dependencies or cycles.
+- `--deps` validates that every referenced ID exists and rejects self-dependencies, cycles, and any direct or transitive dependency between two members of the same joint check.
 - Changing `--priority` clears any saved `order` on the task.
 
 #### `orch move ID (--before ID2 | --after ID2)`
@@ -137,8 +138,8 @@ The run stores `progress: {"step", "total", "text", "ts"}`. Identical values do 
 #### `orch block ID --reason TEXT [--from AGENT]`
 Mark a `running` task `blocked` and append the reason as a note. Exits `5` if the task is no longer `running`.
 
-#### `orch done ID [--result TEXT] [--from AGENT]`
-Mark a task `done` directly without going through `review`.
+#### `orch done ID [--result TEXT] [--force] [--from AGENT]`
+Mark a task `done` directly without going through `review`. Exits `7` without changing the task while any joint check containing the task is not `passed` (printing the check ID, its state, and `orch check run C-XXXX`). Pass `--force` to skip the gate and append the note `JOINT CHECK SKIPPED: C-XXXX`. Worker lanes cannot skip it.
 
 #### `orch wait [ID ...] [--timeout SEC] [--interval SEC]`
 Block until all given task IDs (or all `queued`/`running` tasks if none are listed) leave `queued` and `running`.
@@ -147,8 +148,8 @@ Block until all given task IDs (or all `queued`/`running` tasks if none are list
 
 ### Review, rework, cancellation, and trash
 
-#### `orch approve ID [--note TEXT] [--if-status STATUS] [--from AGENT]`
-Mark a task `done` and record an optional approval note.
+#### `orch approve ID [--note TEXT] [--force] [--if-status STATUS] [--from AGENT]`
+Mark a task `done` and record an optional approval note. Exits `7` and changes nothing while any joint check containing the task is not `passed` (printing the check ID, its state, and `orch check run C-XXXX`). Pass `--force` to skip the gate and append the note `JOINT CHECK SKIPPED: C-XXXX`. Worker lanes cannot skip it.
 
 #### `orch reject ID --note TEXT [--to AGENT] [--effort low|medium|high] [--model M] [--if-status STATUS] [--from AGENT]`
 Return a task to `queued` with rework notes, clear any saved `order`, and emit a `reject` event. Optionally reassign `--to`, change `--effort`, or set a `--model` override.
@@ -172,6 +173,7 @@ Mark a task `cancelled`. If the task is `running`, the worker checks status ever
 Move a task JSON and its logs from `state/` to `state/trash/`.
 - Refuses `running` tasks.
 - Refuses tasks that unfinished tasks depend on unless `--force` is passed (which also removes that dependency from the dependent tasks).
+- Refuses tasks that belong to a joint check unless `--force` is passed (which drops the task from the check, and removes the check if fewer than 2 members remain).
 - Task IDs are never reused.
 
 #### `orch restore ID`
@@ -179,6 +181,37 @@ Restore a removed task and its logs from `state/trash/` back to `state/` with it
 
 #### `orch trash [--json]`
 List tasks currently stored in `state/trash/`.
+
+### Joint checks
+
+A joint check ties one shell command to two or more tasks so they are verified together before any of them can be approved.
+
+#### `orch check add ID1 ID2 [ID ...] --run CMD [--cwd DIR] [--timeout SEC]`
+Create a joint check over two or more distinct existing tasks and print its generated `C-XXXX` ID (IDs are never reused). Appends a `check` event to `state/events.jsonl`.
+- `--run CMD`: required nonblank command to run through the shell.
+- `--cwd DIR`: subdirectory relative to `ORCH_PROJECT_ROOT` where the command runs (must stay inside the project, including through symlinks).
+- `--timeout SEC`: timeout in seconds from `1` to `3600` (default `600`).
+- Refuses member tasks that are already `done`, `failed`, or `cancelled`.
+- Refuses if any member depends on another directly or transitively (the dependent could never start because the first could never be approved).
+- Refused (exit `1`) when `ORCH_AGENT` is a worker lane.
+
+#### `orch check run ID`
+Run the joint check command on the shared project files.
+- Every member task must be `review` or `done`; otherwise exits `5`, names the members that are not ready, and runs nothing.
+- Refused (exit `1`) when `ORCH_AGENT` is a worker lane.
+- Runs through the shell in its own process group from `ORCH_PROJECT_ROOT` plus `--cwd` with `stdin` connected to `/dev/null`, killing the whole process group on timeout or `Ctrl-C`.
+- Does not hold `state/.lock` while the command runs. If the check is removed while running, saves nothing and exits `1`. Uses each member's pre-run `attempts` count when saving, so if a member is reworked during the run the check becomes `stale` and `run` does not report a pass.
+- Writes the full output to `state/logs/C-XXXX.log`, stores the latest tail (up to 16 KB) and result in `state/checks/C-XXXX.json`, and appends a `check` event.
+- Prints the output tail and `C-XXXX passed` (exit `0`), `C-XXXX failed (exit N)` (exit `1`), or `C-XXXX failed (timeout)` (exit `1`).
+
+#### `orch check list [--json]`
+List all joint checks with their member tasks and computed state (`pending`, `stale`, `passed`, or `failed`).
+
+#### `orch check show ID [--json]`
+Show full details for one joint check, including members, command, working directory, timeout, computed state, and last run result.
+
+#### `orch check rm ID`
+Remove a joint check and append a `check` event. Refused (exit `1`) when `ORCH_AGENT` is a worker lane.
 
 ### Messaging and heartbeats
 
@@ -325,7 +358,9 @@ Overview and kanban board keys (press `?` inside the dashboard for the full list
 | `↑↓` / `j` `k` | Select a task |
 | `←→` / `h` `l` / `Tab` | Switch group (or kanban column) |
 | `0` | Follow the busiest group automatically |
-| `Enter` / `Esc` | Open task detail, press `Enter` again for live log / go back |
+| `Enter` / `Esc` | Open the task as a conversation, press `Enter` again for live log / go back |
+| `PgUp` `PgDn` / `Home` `End` in detail | Scroll 10 lines / jump to the first or latest line |
+| `/` in `HISTORY` | Filter by id, title, body, result, agent, or outcome (`Enter` keeps it, `Esc` clears it) |
 | `b` / `c` | Toggle kanban board / toggle agent cards vs table |
 | `f` / `m` | Toggle feed filter (all events vs messages) / toggle motion on or off |
 | `n` / `e` | New task / edit selected task |
@@ -333,9 +368,16 @@ Overview and kanban board keys (press `?` inside the dashboard for the full list
 | `a` in review | Approve |
 | `r` or `R` in review | Send back with a note |
 | `r` outside review | Queue again (including blocked and failed tasks) |
+| `C` | Continue a task in review, done, failed, blocked, or cancelled with a message |
 | `x` / `D` / `u` | Cancel task / remove to trash / undo last remove |
 | `M` / `S` / `s` | Models screen / settings screen / stats screen |
 | `?` / `q` | Help screen / quit |
+
+`HISTORY` (`5`) lists done, failed, and cancelled tasks, newest first under `Today`, `Yesterday`, and date headings. Each row shows the id, title, agent, outcome, agent time, and the number of runs when there is more than one. Failed tasks also stay in `ISSUES`.
+
+`C` opens a form with a message, an agent, and an effort. Type the message in place: `Enter` starts a new line, `Ctrl-E` opens `$EDITOR`, and `Ctrl-S` sends. It runs `orch continue ID --from user --if-status STATUS --note TEXT`, adding `--to` and `--effort` only when you change them.
+
+When a running task reports a step, the agent card, task row, kanban card, and detail show a bar with `step N/M` and its text. Step N means N-1 steps are finished, so the bar is never full while the task runs. Without a report no bar or percentage is shown.
 
 Settings screen (`S`) keys:
 

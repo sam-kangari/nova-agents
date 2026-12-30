@@ -3,7 +3,9 @@
 Nova Agents dashboard: a terminal view of the agent board that you can act from.
 
 The overview shows progress, task groups, a card for each agent, throughput, tasks
-with the reason they are where they are, the event feed and the selected task. Press
+with the reason they are where they are, the event feed and the selected task. History
+(5) lists finished tasks by day, Enter shows a task as a conversation, and C continues
+one with a message. Press
 c to swap the cards for a table, b for the kanban board, S for the settings (agents,
 motion, worker options) and ? for all keys. State is read directly; every change goes
 through bin/orch.
@@ -81,9 +83,9 @@ def run(scr):
         if key is None:
             continue
         app.key(key)
-        # take a burst of typing or a paste into a form in one go
+        # take a burst of typing or a paste into a form or filter in one go
         scr.timeout(0)
-        while app.modal and not app.quit:
+        while (app.modal or app.filtering) and not app.quit:
             key = read_key(scr)
             if key is None:
                 break

@@ -57,6 +57,8 @@ All mutable state lives under `$ORCH_HOME/state/` (git-ignored):
     events.jsonl          append-only JSON lines event log
     tasks/
       T-0001.json         one JSON file per active or finished task
+    checks/
+      C-0001.json         joint check definitions and latest run metadata
     agents/
       architect.json      architect heartbeat (includes provider, model, effort, session)
       <agent>.json        one heartbeat file per registered worker agent
@@ -66,16 +68,18 @@ All mutable state lives under `$ORCH_HOME/state/` (git-ignored):
       T-0001.log          combined worker stdout/stderr log
       T-0001.prompt.md    full prompt sent to the worker CLI
       T-0001.result.md    extracted ## RESULT section (or tail fallback)
+      C-0001.log          full output from the latest joint check run
     trash/                tasks and logs moved by `orch rm` (restorable via `orch restore`)
 ```
 
 ### Locking and atomicity
 
 - Every mutation in `bin/orch` acquires an exclusive `fcntl.flock` lock on `state/.lock`.
-- Task files, agent heartbeats, `state/team.json`, and `settings.json` are written to a `.tmp` file and moved into place with `os.replace`.
-- Task IDs come from `state/.counter` and are never reused, even after `orch rm` or `orch cancel`.
-- `orch reset --yes` keeps `state/.lock`, `state/.counter`, and `state/team.json` in place.
-- `orch snapshot --json` reads `team.json`, `architect`, `agents`, `tasks`, `counts`, `config`, and recent `events` under a single `state/.lock` acquisition so external frontends receive a consistent board view.
+- Task files, check files, agent heartbeats, `state/team.json`, and `settings.json` are written to a `.tmp` file and moved into place with `os.replace`.
+- Task IDs come from `state/.counter` and check IDs are tracked separately; neither is ever reused, even after `orch rm` or `orch cancel`.
+- `orch reset --yes` keeps `state/.lock`, `state/.counter`, and `state/team.json` in place and archives `checks/` along with tasks and logs. Boards without a `checks/` folder keep working.
+- `orch snapshot --json` reads `team.json`, `architect`, `agents`, `tasks`, `checks` (records plus computed `state`), `counts`, `config`, and recent `events` under a single `state/.lock` acquisition (`schema: 1`) so external frontends receive a consistent board view.
+- `orch check run` never holds `state/.lock` while the check command executes: it reads member tasks and their `attempts` under the lock, releases the lock, runs the command through the shell in its own process group (with `stdin` as `/dev/null`, cwd confined inside `ORCH_PROJECT_ROOT` even across symlinks, killing the whole process group on timeout or `Ctrl-C`), then re-acquires the lock to save. If the check was removed while running, it saves nothing and exits `1`. Saving records the pre-run `attempts` snapshot, so any member reworked mid-run leaves the check `stale` instead of reporting a pass.
 
 ## Team lock
 
@@ -94,6 +98,18 @@ Each task file (`state/tasks/T-XXXX.json`) stores:
 - State and output: `status`, `created`, `updated`, `started`, `finished`, `notes`, `result`.
 
 Run entries may also have `result` (up to 16 KB of UTF-8 text, ending with a `(cut)` line when shortened) and `progress` (`{"step": int, "total": int, "text": string, "ts": float}`). These fields are optional for older boards. `submit` and `fail` retain each run's result, and the task-level result keeps its existing behavior. Notes retain `{from, ts, text}`, including `CHANGES REQUESTED: `, `APPROVED: `, `BLOCKED: `, and `FOLLOW UP: ` prefixes.
+
+### Joint check schema
+
+Each joint check file (`state/checks/C-XXXX.json`) stores:
+`{"id", "tasks": [ids], "run", "cwd", "timeout", "from", "created", "updated", "last"}`
+
+- `last` is `null` before the first run, or `{"outcome": "passed|failed|timeout", "exit": int|null, "started", "finished", "attempts": {"T-0001": 1}, "output": "tail, max 16 KB"}`. The full output of the latest run is stored in `state/logs/C-XXXX.log`.
+- Check state is computed on read and never stored on disk:
+  - `pending`: `last` is `null` (not run yet).
+  - `stale`: any member task is not `review` or `done`, or its current `attempts` differs from `last.attempts`. Sending one member back therefore blocks approval of the others at once, before the rework is even claimed.
+  - `passed` or `failed`: otherwise derived from `last.outcome` (`timeout` counts as `failed`).
+- `orch check add`, `orch check run`, and `orch check rm` append a `check` event to `state/events.jsonl`. All three are refused (exit `1`) when `ORCH_AGENT` is a worker lane.
 
 ## Task lifecycle
 
@@ -116,6 +132,8 @@ Notes:
 - `orch submit`, `orch fail`, and `orch block` require the task to still be `running`; otherwise they leave the task unchanged and exit `5`.
 - `orch continue` accepts a nonblank note from review, done, failed, blocked, or cancelled. It preserves history, clears the current execution times and queue order, appends a `FOLLOW UP: ` note, emits a `continue` event, and queues the same task. Queued and running tasks are unchanged. Retry options and the status guard work like `reject`.
 - `orch progress` validates the reported step and total (`0 <= step <= total`, `1 <= total <= 100`) and one-line text (at most 120 characters, no controls), then saves only to the open run of a running task. Identical reports do not rewrite it, and progress never adds events.
+- **Joint check approval gate**: `orch approve` and `orch done` exit `7` and leave the task unchanged while any joint check containing the task has a computed state other than `passed` (naming the check ID, its state, and `orch check run C-XXXX`). Passing `--force` skips the gate and appends `JOINT CHECK SKIPPED: C-XXXX`.
+- **Joint check dependency and removal rules**: two members of the same joint check cannot depend on each other directly or transitively (enforced by `orch check add` and `orch add`/`orch edit --deps`), because the first could never be approved while the dependent could never start. `orch rm` refuses removing a check member without `--force`; `--force` drops it from the check and deletes the check if fewer than 2 members remain.
 - Any non-`running` task can be moved to `state/trash/` with `orch rm` and brought back to its prior status with `orch restore`.
 
 ## Worker loop (`bin/worker`)
@@ -126,7 +144,7 @@ Each worker pane runs `bin/worker <agent-id> <run_id>` for any registered agent:
 2. **Poll and hot reload**: on each poll (`worker.poll`, default `4` s), compares the `cksum` of `settings.json`. Only when `settings.json` changes does the worker re-read `orch agent show`, `orch config`, and `orch model`, keeping idle polling lightweight. If disabled, it sends an `off` heartbeat and waits without calling `orch claim`. While idle or off, it refreshes its heartbeat roughly every 24 seconds (or on every poll tick when `worker.poll` is 24 seconds or longer).
 3. **Prompt assembly**: when `orch claim` returns a task, the worker re-reads agent, model, and worker settings for that task, verifies `$ORCH_PROJECT_ROOT/$cwd` exists (otherwise marks the task `blocked`), and builds `state/logs/T-XXXX.prompt.md` from:
    - `prompts/<agent>.md` if it exists, otherwise `prompts/worker.md` with `{agent}` and `{role}` substituted
-   - Task details from the engine's shared renderer. Continued and sent-back tasks get `# THIS TASK CONTINUES` before the brief, with completed runs and notes in time order and the newest message highlighted as the next instruction. Run results have a combined 32 KB prompt budget, with older results shortened first. The worker must inspect existing work and continue it; the CLI session itself is new.
+   - Task details from the engine's shared renderer, including any `Joint check: C-XXXX [state] with T-YYYY: CMD` lines. Continued and sent-back tasks get `# THIS TASK CONTINUES` before the brief, with completed runs and notes in time order and the newest message highlighted as the next instruction. Run results have a combined 32 KB prompt budget, with older results shortened first. The worker must inspect existing work and continue it; the CLI session itself is new.
    - `orch inbox <agent>` (if non-empty)
    - `orch list --status running,queued,review` (file ownership awareness)
    - Reminder to finish with a `## RESULT` section

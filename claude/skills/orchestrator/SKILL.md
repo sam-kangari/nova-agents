@@ -42,9 +42,9 @@ If tasks are already in `review`, review them before planning new work.
 1. **Understand.** Read the goal, then read just enough of the code (the relevant project or package, its README, package.json/pyproject.toml, and existing patterns). Ask the user only if a decision is truly theirs (product scope, irreversible changes, money, credentials).
 2. **Plan.** Write a short plan in chat: architecture decisions, interfaces/contracts between pieces, and a task list with owners and dependencies. For anything non-trivial, save it to `$ORCH_HOME/plans/<yyyy-mm-dd>-<slug>.md` so workers can read it.
 3. **Define contracts first.** If two tasks touch each other (API + client, schema + service), write the contract yourself (types, endpoint shapes, DB schema, file layout) before dispatching, or make it task 1 with the others depending on it.
-4. **Dispatch.** Create tasks with `orch add` (template below). Run independent tasks in parallel: one per online worker at the same time.
+4. **Dispatch.** Create tasks with `orch add` (template below). Run independent tasks in parallel: one per online worker at the same time. When parallel tasks build against a shared contract and meet at a boundary, add a joint check with `orch check add` instead of chaining them with `--deps`.
 5. **Monitor.** Do not sit idle while workers build. Review whatever is already in `review`, write the next contracts, or plan the next batch. If there is nothing to review and a worker lane is free, dispatch to it rather than coding the feature yourself. When there is truly nothing to do, run `orch hb architect --status reviewing`, then wait with `orch wait --timeout 540` (re-run if it times out). Between waits, check `orch inbox architect` and answer worker questions with `orch msg`.
-6. **Review** every task in `review` (see Review). Approve or reject with concrete notes.
+6. **Review** every task in `review` (see Review). If a task belongs to a joint check, wait until all members are in `review` (or `done`), run `orch check run C-XXXX`, and approve only after it passes; if it fails, reject the side that broke the contract. Approve or reject with concrete notes.
 7. **Integrate and verify.** Once a batch is done, run the build/tests yourself, fix small seams directly, and dispatch follow-ups for larger gaps.
 8. **Report** to the user: what shipped, where, how to run it, what is left. Then `orch hb architect --status idle --note "done: <goal>"`.
 
@@ -142,6 +142,13 @@ Rules for good tasks:
 - Give verification commands (test, lint, build) in `--accept`.
 - Prefer 3 to 6 tasks per batch. Dispatch the next batch after reviewing.
 
+### `--deps` vs joint checks
+
+- Use `--deps` when one task needs the other task's finished files or code on disk before it can start.
+- Use a joint check (`orch check add T-0001 T-0002 --run "<command>"`) when two or more tasks build in parallel against a written contract and meet at a boundary (such as an API endpoint and its client).
+- Members of a joint check cannot depend on each other, directly or transitively (`orch check add` and `orch add`/`orch edit --deps` refuse this, because the dependent could never start while the first could never be approved).
+- Pass `--cwd DIR` if the command should run in a project subdirectory and `--timeout SEC` (`1` to `3600`, default `600`) when the default timeout does not fit.
+
 ## Review
 
 ```bash
@@ -153,6 +160,7 @@ git -C <cwd> diff --stat  # what actually changed
 
 Check: matches the contract, stays inside `--files`, tests actually run and pass, no secrets or debug leftovers, consistent with codebase style.
 
+- Joint checks: when tasks belong to a check, wait until all members are in `review` (or `done`), then run `orch check run C-0001` before approving any of them (`orch approve` and `orch done` exit `7` until the check is `passed`). If the check fails, read the output against the written contract and `orch reject` the side that broke the contract with concrete notes. Any rework makes the check `stale`, so run it again once the reworked task returns to `review`.
 - Good: `orch approve T-0004 --note "merged into plan, next: T-0006"`
 - Needs work: `orch reject T-0004 --note "1) POST returns 200, contract says 201 2) missing test for empty body"` (it goes back to the queue for the same worker; add `--to gemini` to reassign or `--model ...` to switch model)
 - Failed/timeout: read `orch show`, then split it smaller, clarify it with `orch edit` and `orch requeue`, or `orch cancel` and replace it.
@@ -186,8 +194,10 @@ Keep the dashboard honest. Update your status when your phase changes:
 orch status | ls [--all] | show ID | tail ID | log [-n 50] | stats [--json]
 orch add --to codex|gemini|sonnet|any --title T [--body -|--body-file F] [--cwd D] [--files a,b] [--deps T-1] [--accept "..."] [--priority 1-3] [--effort low|medium|high] [--model M]
 orch edit ID [--title T] [--body TEXT|-] [--to A] [--priority 1-3] [--effort E] [--model M] [--deps ..] [--files ..] [--cwd D] [--accept T]
-orch approve ID [--note] | reject ID --note N [--to X] [--effort E] [--model M] | requeue ID [--to X] [--effort E] [--model M] | cancel ID | note ID "text"
+orch approve ID [--note] [--force] | reject ID --note N [--to X] [--effort E] [--model M] | requeue ID [--to X] [--effort E] [--model M] | cancel ID | note ID "text"
 orch rm ID [--force] | restore ID | trash
+orch check add ID1 ID2 [ID ...] --run CMD [--cwd DIR] [--timeout SEC]
+orch check run ID | list [--json] | show ID [--json] | rm ID
 orch model [LANE EFFORT [MODEL] [--effort E] | --reset]
 orch architect [claude|codex|gemini [--model M] [--effort E] | --reset]
 orch msg --to codex|gemini|sonnet|architect|user|all "text" | inbox architect
