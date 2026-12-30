@@ -138,7 +138,7 @@ class TeamTests(unittest.TestCase):
             (self.state / "tasks" / ("T-99%d.json" % i)).write_text(broken)
         board = self.data("snapshot")
         self.assertEqual(set(board), {"schema", "now", "project", "team", "architect",
-                                      "agents", "tasks", "counts", "config", "events"})
+                                      "agents", "tasks", "counts", "config", "events", "checks"})
         self.assertEqual(board["schema"], 1)
         self.assertIsInstance(board["now"], (int, float))
         self.assertEqual(board["project"], {"name": "project", "root": str((self.home / "project").resolve())})

@@ -231,6 +231,8 @@ you --goal--> architect (claude / codex / gemini)
 3. Worker output streams to the pane and `state/logs/T-XXXX.log`; the `## RESULT` section is submitted for review.
 4. The architect inspects the result and runs `orch approve` or `orch reject`.
 
+When parallel tasks meet at a boundary (for example, an API task `T-0001` and a client task `T-0002`), tie them to a shared integration command with `orch check add T-0001 T-0002 --run "npm run test:e2e"`. Once both tasks reach `review`, run `orch check run C-0001`; `orch approve` blocks on either task until the check passes on their latest runs.
+
 Task lifecycle: `queued -> running -> review -> done` (or `blocked`, `failed`, `cancelled`). See [docs/architecture.md](docs/architecture.md) and [docs/commands.md](docs/commands.md) for full details.
 
 ## Safety

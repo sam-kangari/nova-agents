@@ -34,6 +34,7 @@ Nova Agents runs a team of coding agents inside one `tmux` window, which splits 
 - **lane**: A worker slot (like `codex`, `gemini`, `sonnet`, or a custom one) that takes tasks.
 - **effort**: How hard a task works (`low`, `medium`, or `high`), which sets the model and thinking level.
 - **review**: The step after a worker finishes, where the architect or you check the result.
+- **joint check**: One verification command tied to two or more tasks that must pass before any of them can be approved.
 
 ## 3. Set up in 5 minutes
 
@@ -192,6 +193,15 @@ The detail view reads oldest first: the brief, each run with its agent, model or
 - **Add a task myself**: Press `n` in the dashboard, fill in the fields, and press `Ctrl-S`. Or run `orch add --to codex --title "Add tests"` in the shell pane.
 - **Watch a worker live**: Move to the worker pane with `prefix` + arrow keys. You can also press `Enter` twice on a running task in the dashboard, or run `orch tail T-0001`.
 - **Approve**: Select a task in `REVIEW` (`3`) and press `a` in the dashboard. Or run `orch approve T-0001` in the shell pane.
+- **Verify two tasks together (joint check)**: Suppose `T-0001` updates an API endpoint and `T-0002` updates the client that calls it. Both tasks build in parallel and pass their own unit tests, so you tie them together with one integration command:
+  ```bash
+  orch check add T-0001 T-0002 --run "npm run test:e2e"
+  ```
+  Once both tasks reach `REVIEW` (or `done`), run the check before approving either task:
+  ```bash
+  orch check run C-0001
+  ```
+  `orch approve` refuses to approve either task until `C-0001` passes. If one task is sent back and re-runs, `C-0001` becomes `stale` and must pass again before approval.
 - **Send back with a note**: Select a task in `REVIEW`, press `r` or `R`, type your note, and press `Enter`. Or run `orch reject T-0001 --note "Fix edge case"`.
 - **Continue an earlier task**: Select it in the dashboard and press `C`. Type your message (`Enter` starts a new line, `Ctrl-E` opens `$EDITOR`), change the agent or effort if you want, and press `Ctrl-S`. Or run `orch continue T-0001 --note "Add the missing edge case"`. This works from review, done, failed, blocked, or cancelled and queues the same ticket again. Add `--to gemini`, `--effort high`, or `--model MODEL` if needed. The worker sees the earlier results, messages, and your newest instruction before the original brief. It reads the work already on disk and continues from there. It starts a fresh CLI session with this written history; it does not resume the old session. Each run keeps its own result, so the next result does not erase the earlier handoff.
 - **Read task progress**: Look at the bar and `step 2/5` on the agent card, task row, or task detail in the dashboard. Step 2 of 5 means one step is finished. Or run `orch show T-0001` or `orch status`. Workers report the step they are starting, using 3 to 8 honest steps. Without a report, no percentage is guessed. Some CLIs show their reports only when they finish.
