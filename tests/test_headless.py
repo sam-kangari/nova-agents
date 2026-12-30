@@ -1,12 +1,16 @@
 """Headless supervision with isolated boards, real workers, and fake CLIs."""
 import json
+import io
 import os
+from pathlib import Path
+import re
 import runpy
 import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 import unittest
@@ -107,6 +111,126 @@ class HeadlessTests(LauncherWorkspaceMixin, unittest.TestCase):
 
     def status(self, ws, tid):
         return json.loads(self.run_orch(ws, "show", tid, "--json").stdout)["status"]
+
+    def task(self, ws, tid):
+        return json.loads(self.run_orch(ws, "show", tid, "--json").stdout)
+
+    def progress_cli(self, ws, body):
+        ws["env"]["FAKE_PROGRESS_ROOT"] = str(ws["root"])
+        make_executable(ws["fake_bin"] / "codex", "#!%s\n" % sys.executable + '''
+import os, sys, time
+from pathlib import Path
+root = Path(os.environ["FAKE_PROGRESS_ROOT"])
+prompt = sys.argv[-1]
+(root / "received-prompt.md").write_text(prompt)
+def wait_for(name):
+    while not (root / name).exists():
+        time.sleep(0.05)
+''' + body)
+
+    def test_progress_arrives_live_ignores_bad_lines_and_keeps_last_valid(self):
+        ws = self.workspace()
+        tid = self.run_orch(ws, "add", "--to", "codex", "--title", "Live progress").stdout.strip()
+        self.progress_cli(ws, '''
+print("PROGRESS 1/3: Reading", flush=True)
+print("PROGRESS 2/3: Writing tests", flush=True)
+wait_for("bad-lines")
+for line in ("PROGRESS 5/3: invalid", "PROGRESS 0/0: invalid", "PROGRESS 1/3: bad\\x1b[31m",
+             "PROGRESS 1/3: bad\\ttext", "PROGRESS 1/3: " + "x" * 121,
+             "PROGRESS 1/3: " + "x" * 100000):
+    print(line, flush=True)
+(root / "bad-lines-sent").touch()
+wait_for("finish")
+print("PROGRESS 3/3: Checking results")
+print("## RESULT\\nStatus: done\\nSummary: Progress checked", flush=True)
+''')
+        proc = self.start(ws)
+        self.assertTrue(wait_until(lambda: (self.task(ws, tid).get("runs") or [{}])[-1].get("progress", {}).get("step") == 2,
+                                   timeout=20))
+        task = self.task(ws, tid)
+        self.assertEqual(task["status"], "running")
+        self.assertEqual(task["runs"][-1]["progress"]["text"], "Writing tests")
+        progress = task["runs"][-1]["progress"]
+        (ws["root"] / "bad-lines").touch()
+        self.assertTrue(wait_until(lambda: (ws["root"] / "bad-lines-sent").exists()))
+        time.sleep(2)
+        self.assertEqual(self.task(ws, tid)["runs"][-1]["progress"], progress)
+        self.assertEqual(self.status(ws, tid), "running")
+        (ws["root"] / "finish").touch()
+        self.assertTrue(wait_until(lambda: self.status(ws, tid) == "review", timeout=20))
+        task = self.task(ws, tid)
+        self.assertEqual(task["runs"][-1]["progress"]["step"], 3)
+        self.assertIn("Summary: Progress checked", task["runs"][-1]["result"])
+        events = (ws["kit"] / "state/events.jsonl").read_text()
+        self.assertNotIn('"type": "progress"', events)
+        proc.terminate()
+        self.assert_stopped(ws, proc)
+
+    def test_echoed_prompt_and_missing_reports_do_not_invent_progress(self):
+        ws = self.workspace()
+        tid = self.run_orch(ws, "add", "--to", "codex", "--title", "Echo test",
+                           "--body", "Example only:\nPROGRESS 2/3: echoed instruction").stdout.strip()
+        self.progress_cli(ws, '''
+print(prompt, flush=True)
+print("PROGRESS 5/3: bad", flush=True)
+wait_for("finish")
+print("## RESULT\\nStatus: done\\nSummary: No report", flush=True)
+''')
+        proc = self.start(ws)
+        self.assertTrue(wait_until(lambda: (ws["root"] / "received-prompt.md").exists(), timeout=20))
+        time.sleep(2)
+        self.assertEqual(self.status(ws, tid), "running")
+        self.assertNotIn("progress", self.task(ws, tid)["runs"][-1])
+        (ws["root"] / "finish").touch()
+        self.assertTrue(wait_until(lambda: self.status(ws, tid) == "review", timeout=20))
+        self.assertNotIn("progress", self.task(ws, tid)["runs"][-1])
+        self.assertNotIn("echoed instruction", self.task(ws, tid)["result"])
+        proc.terminate()
+        self.assert_stopped(ws, proc)
+
+    def test_progress_at_exit_is_read_without_a_watch_tick(self):
+        ws = self.workspace()
+        ws["env"]["ORCH_WATCH_TICK"] = "3600"
+        tid = self.run_orch(ws, "add", "--to", "codex", "--title", "Buffered progress").stdout.strip()
+        self.progress_cli(ws, '''
+print("## RESULT\\nStatus: done\\nSummary: Buffered output")
+print("PROGRESS 3/3: Finished", end="", flush=True)
+''')
+        proc = self.start(ws)
+        self.assertTrue(wait_until(lambda: self.status(ws, tid) == "review", timeout=20))
+        self.assertEqual(self.task(ws, tid)["runs"][-1]["progress"]["step"], 3)
+        proc.terminate()
+        self.assert_stopped(ws, proc)
+
+    def test_continue_and_reject_run_with_prior_result_and_new_message(self):
+        for command in ("continue", "reject"):
+            with self.subTest(command=command):
+                ws = self.workspace()
+                tid = self.run_orch(ws, "add", "--to", "codex", "--title", "Continue work",
+                                   "--body", "Original scope").stdout.strip()
+                self.run_orch(ws, "claim", "codex")
+                self.run_orch(ws, "submit", tid, "--result", "## RESULT\nSummary: Earlier implementation\nPROGRESS 1/3: earlier output")
+                self.run_orch(ws, command, tid, "--note", "Add the missing edge case")
+                self.progress_cli(ws, '''
+print(prompt, flush=True)
+print("PROGRESS 1/3: earlier output", flush=True)
+print("## RESULT\\nStatus: done\\nSummary: Edge case covered", flush=True)
+''')
+                proc = self.start(ws)
+                self.assertTrue(wait_until(lambda: self.status(ws, tid) == "review", timeout=20))
+                prompt = (ws["root"] / "received-prompt.md").read_text()
+                self.assertLess(prompt.index("# THIS TASK CONTINUES"), prompt.index("# YOUR TASK"))
+                self.assertLess(prompt.index("Earlier implementation"), prompt.index("Add the missing edge case"))
+                self.assertIn("## What to do now\n\n" + ("FOLLOW UP: " if command == "continue" else "CHANGES REQUESTED: ") +
+                              "Add the missing edge case", prompt)
+                self.assertIn("Original scope", prompt)
+                task = self.task(ws, tid)
+                self.assertIn("Earlier implementation", task["runs"][0]["result"])
+                self.assertIn("Edge case covered", task["runs"][1]["result"])
+                self.assertNotIn("Earlier implementation", task["result"])
+                self.assertEqual(task["runs"][1]["progress"]["step"], 1)
+                proc.terminate()
+                self.assert_stopped(ws, proc)
 
     def unit_team(self, ws):
         module = runpy.run_path(str(ws["kit"] / "bin/team"))
@@ -623,6 +747,96 @@ sys.exit(code)
         proc.terminate()
         self.assert_stopped(ws, proc)
         self.assertFalse(any(r.get("cli") == "claude" for r in self.read_records(ws)))
+
+
+class ProgressReaderTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.log = self.root / "output.log"
+        self.prompt = self.root / "prompt.md"
+        self.prompt.write_text("# Instructions\nPROGRESS 2/3: example\n# End prompt\n")
+        self.log.write_bytes(b"")
+        engine = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/orch"))
+        self.reader = engine["read_progress"]
+        self.cursor = {}
+
+    def read(self, data=b"", final=False):
+        with self.log.open("ab") as stream:
+            stream.write(data)
+        self.cursor, report = self.reader(self.log, self.prompt, self.cursor, final)
+        return report
+
+    def test_incremental_reads_seek_past_old_output_and_keep_partial_utf8(self):
+        self.assertIsNone(self.read(b"ordinary output\n" * 100000 + b"PROGRESS 1/3: \xe7"))
+        offset = self.cursor["offset"]
+        appended = b"\x95\x8c\nPROGRESS 2/3: tests"
+        stream = io.BytesIO(self.log.read_bytes() + appended)
+        with mock.patch("builtins.open", return_value=stream), \
+                mock.patch.object(stream, "seek", wraps=stream.seek) as seek, \
+                mock.patch.object(stream, "read", wraps=stream.read) as read:
+            self.cursor, report = self.reader(self.log, self.prompt, self.cursor)
+            seek.assert_called_once_with(offset)
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(self.cursor["offset"], offset + len(appended))
+        self.assertEqual(report, {"step": 1, "total": 3, "text": "\u754c"})
+        with self.log.open("ab") as output:
+            output.write(appended)
+        self.assertIsNone(self.read())
+        self.assertEqual(self.read(b"\n"), {"step": 2, "total": 3, "text": "tests"})
+
+    def test_prompt_echo_across_ticks_is_ignored_but_later_same_line_is_real(self):
+        self.assertIsNone(self.read(b"# Instructions\nPROGRESS 2/3: example\n"))
+        self.assertTrue(self.cursor["in_prompt"])
+        self.assertIsNone(self.read(b"# End prompt\n"))
+        self.assertFalse(self.cursor["in_prompt"])
+        self.assertEqual(self.read(b"PROGRESS 2/3: example\n")["step"], 2)
+
+    def test_echo_with_long_lines_and_repeated_footer_does_not_end_early(self):
+        prompt = "# Instructions\n# End prompt\n" + "x" * 2000 + "\nPROGRESS 2/3: example\n# End prompt\n"
+        self.prompt.write_text(prompt)
+        self.assertIsNone(self.read(prompt.encode("utf-8")))
+        self.assertFalse(self.cursor["in_prompt"])
+        self.assertEqual(self.read(b"PROGRESS 1/3: real\n")["step"], 1)
+
+    def test_bad_lines_and_very_long_partial_lines_are_bounded_and_ignored(self):
+        self.assertIsNone(self.read(b"PROGRESS 1/3: " + b"x" * 2000000))
+        self.assertLess(len(json.dumps(self.cursor)), 200)
+        self.assertTrue(self.cursor["dropping"])
+        self.assertIsNone(self.read(b"PROGRESS 3/3: still on the same line\n"))
+        lines = ["PROGRESS 5/3: bad", "PROGRESS 0/0: bad", "PROGRESS 1/101: bad",
+                 "PROGRESS 1000/1000: bad", " PROGRESS 1/3: bad", "prefix PROGRESS 1/3: bad",
+                 "PROGRESS 1/3: x\tx", "PROGRESS 1/3: x\rx", "PROGRESS 1/3: \x1b[31mx",
+                 "PROGRESS 1/3: \x00", "PROGRESS 1/3: \x7f", "PROGRESS 1/3: \u2028",
+                 "PROGRESS 1/3: " + "x" * 121, "PROGRESS <step>/<total>: <what you do now>"]
+        for line in lines:
+            with self.subTest(line=line[:50]):
+                self.assertIsNone(self.read((line + "\n").encode("utf-8")))
+        self.assertEqual(self.read(b"PROGRESS 1/3: valid\n")["text"], "valid")
+
+    def test_matching_forms_last_valid_and_final_unterminated_line(self):
+        for line, expected in (("PROGRESS 0/1", (0, 1, "")), ("PROGRESS 1/3:", (1, 3, "")),
+                               ("PROGRESS 2/3 tests", (2, 3, "tests")),
+                               ("PROGRESS 100/100:" + "\u754c" * 120, (100, 100, "\u754c" * 120))):
+            report = self.read((line + "\n").encode("utf-8"))
+            self.assertEqual((report["step"], report["total"], report["text"]), expected)
+        report = self.read(b"PROGRESS 1/3: first\nPROGRESS 2/3: last\nPROGRESS 5/3: bad\n")
+        self.assertEqual(report["text"], "last")
+        self.assertIsNone(self.read(b"PROGRESS 3/3: final"))
+        self.assertEqual(self.read(final=True)["text"], "final")
+        self.assertIsNone(self.read(final=True))
+
+    def test_all_worker_prompts_describe_honest_steps_without_matching_example(self):
+        root = Path(__file__).resolve().parents[1]
+        for name in ("worker", "codex", "gemini", "sonnet"):
+            prompt = (root / "prompts" / (name + ".md")).read_text()
+            self.assertIn("3 to 8 steps", prompt)
+            self.assertIn("When starting each step", prompt)
+            self.assertIn("PROGRESS <step>/<total>: <what you do now>", prompt)
+            self.assertIn("honest step numbers", prompt)
+            self.assertIn("only shows output at the end", prompt)
+            self.assertIsNone(re.search(r"^PROGRESS (\d{1,3})/(\d{1,3}):? ?(.*)$", prompt, re.MULTILINE))
 
 
 if __name__ == "__main__":

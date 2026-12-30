@@ -7,6 +7,7 @@ import { errorText, useNow, useNudges } from "../components/hooks.ts";
 import { Bars, Icon, Mark, Pill } from "../components/icons.tsx";
 import type { IconName } from "../components/icons.tsx";
 import { useOverlays } from "../components/overlays.tsx";
+import { BoardProgressBar, TaskProgressBar } from "../components/progress.tsx";
 import { clearSentGoal, isArchitectError, restoreLostGoal } from "../components/task-lock.ts";
 import { TerminalPane } from "../components/terminal.tsx";
 import type { TerminalHandle } from "../components/terminal.tsx";
@@ -46,6 +47,7 @@ export function TeamScreen({ hidden, openColumn }: { hidden: boolean; openColumn
           })}
         </ol>
       </div>
+      <BoardProgressBar tasks={snapshot.tasks} />
       <div className="team-grid">
         <ArchitectPanel />
         <div className="side">
@@ -422,6 +424,7 @@ function AgentCard({ agent, excluded }: { agent: Agent; excluded: boolean }) {
           <span className={`agent-task clip${task ? "" : " muted"}`}>
             {task ? task.title : team.status === "off" || team.status === "failed" ? "Team is stopped" : "Waiting for a task"}
           </span>
+          {task && <TaskProgressBar task={task} compact showTime={false} />}
           <span className="agent-meta">
             {model && <span className="model">{model}</span>}
             <span className="line mono clip">{working ? lines[agent.id] ?? agent.heartbeat?.note ?? "" : ""}</span>

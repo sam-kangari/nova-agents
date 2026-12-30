@@ -12,6 +12,8 @@ export interface OpenTask {
   id: string;
   tab: Tab;
   mode: DrawerMode;
+  /** Optional CSS selector inside the panel to focus when opened. */
+  focus?: string;
 }
 
 export interface Shell {
@@ -28,7 +30,7 @@ export interface Shell {
   screen: Screen;
   go(screen: Screen): void;
   open: OpenTask | null;
-  openTask(id: string, options?: { tab?: Tab; mode?: DrawerMode }): void;
+  openTask(id: string, options?: { tab?: Tab; mode?: DrawerMode; focus?: string }): void;
   setOpen(open: OpenTask): void;
   closeTask(): void;
   newTask(): void;

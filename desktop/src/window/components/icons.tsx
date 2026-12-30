@@ -8,6 +8,7 @@ import { STATUS_WORDS } from "../lib/tasks.ts";
 const ICONS = {
   team: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 11.5a3 3 0 1 0 0-6M17 14.3c2.4.6 4 2.8 4 5.7",
   board: "M4 4h4v16H4zM10 4h4v10h-4zM16 4h4v13h-4z",
+  history: "M4 12a8 8 0 1 0 2.3-5.6L4 8.5M4 4.5v4h4M12 8v4l2.8 1.8",
   agents: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
   plus: "M12 5v14M5 12h14",
   search: "M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5L20 20",

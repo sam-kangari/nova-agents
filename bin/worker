@@ -342,9 +342,11 @@ sys.stdout.write(re.sub(r"\{(agent|role)\}", lambda m: repl[m.group(1)], text))
     fi
     echo
     echo "---"
-    echo "# YOUR TASK ($tid)"
-    echo
-    "$ORCH" show "$tid"
+    python3 -I - "$ORCH" "$tid" <<'PY'
+import runpy, sys
+engine = runpy.run_path(sys.argv[1])
+engine["print_prompt_task"](engine["load_task"](sys.argv[2]))
+PY
     echo
     local inbox
     inbox="$("$ORCH" inbox "$AGENT")"
@@ -379,6 +381,27 @@ PY
     { echo "(agent did not write a ## RESULT section; last lines of output)"; tail -n 40 "$log.clean"; } > "$out"
   fi
   rm -f "$log.clean"
+}
+
+read_progress() {
+  local next
+  next="$(python3 -I - "$ORCH" "$TID" "$LOG" "$PROMPT_TMP" "$PROGRESS_CURSOR" "${1:-}" 2>/dev/null <<'PY'
+import json, runpy, subprocess, sys
+orch, tid, log, prompt, cursor, final = sys.argv[1:]
+engine = runpy.run_path(orch)
+cursor, report = engine["read_progress"](log, prompt, json.loads(cursor), final == "final")
+if report is not None:
+    try:
+        subprocess.run([sys.executable, orch, "progress", tid,
+                        "--step", str(report["step"]), "--total", str(report["total"]),
+                        "--text=" + report["text"]], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+print(json.dumps(cursor))
+PY
+)" && PROGRESS_CURSOR="$next"
+  return 0
 }
 
 banner
@@ -538,6 +561,7 @@ EOF
     "$TID" "$TITLE" "$MODEL_LABEL" "$RUN_EFFORT" "$WORKDIR"
   send_working_hb
   echo "=== $TID $(date '+%F %T') $AGENT $MODEL $RUN_EFFORT ===" > "$LOG"
+  PROGRESS_CURSOR='{}'
 
   START=$(date +%s)
   (
@@ -621,6 +645,7 @@ except FileNotFoundError:
           break
         fi
         ELAPSED=$((NOW - START))
+        read_progress
         send_working_hb
         if [ "$TIMEOUT_MIN" -gt 0 ] && [ "$ELAPSED" -gt $((TIMEOUT_MIN * 60)) ]; then
           stop_run "$RUN_PID"
@@ -640,6 +665,7 @@ except FileNotFoundError:
   else
     sleep 0.3; kill "$TAIL_PID" 2>/dev/null; wait "$TAIL_PID" 2>/dev/null
     TAIL_PID=""
+    read_progress final
     extract_result "$LOG" "$RESULT_TMP" "$PROMPT_TMP"
     if [ "$KILLED" -eq 1 ]; then
       { echo "TIMEOUT after ${TIMEOUT_MIN}m"; cat "$RESULT_TMP"; } > "$RESULT_TMP.2"

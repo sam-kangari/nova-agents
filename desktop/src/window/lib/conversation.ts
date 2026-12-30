@@ -127,12 +127,10 @@ export function conversationOf(task: Task, events: readonly BoardEvent[]): Entry
     kind: "message", key: `note ${i} ${note.ts}`, ts: note.ts, from: note.from, label: note.label, text: note.said,
   }));
 
-  // Runs say when work started and ended, so those events only count without them.
-  const covered = new Set(runs.length ? ["claim", "submit", "done", "fail"] : []);
-  let added = false;
+  // Runs say when work started and ended; the brief already says who added it.
+  const covered = new Set(runs.length ? ["add", "task", "claim", "submit", "done", "fail"] : ["add", "task"]);
   mine.forEach((event, i) => {
     const key = `event ${i} ${event.ts}`;
-    if (event.type === "add" || event.type === "task") added = true;
     if (covered.has(event.type)) return;
     const label = NOTE_EVENTS[event.type];
     const said = splitNote(event.text ?? "").text;
@@ -152,12 +150,7 @@ export function conversationOf(task: Task, events: readonly BoardEvent[]): Entry
     const text = eventLine(event);
     if (text) entries.push({ kind: "event", key, ts: event.ts, text });
   });
-  // The snapshot only carries the newest events.
-  if (!added) entries.push({ kind: "event", key: "added", ts: task.created, text: eventLine(addedBy(task))! });
 
   // The brief comes first, whatever the clocks say.
   return [entries[0]!, ...entries.slice(1).sort((a, b) => (a.ts === b.ts ? 0 : a.ts < b.ts ? -1 : 1))];
 }
-
-const addedBy = (task: Task): BoardEvent =>
-  ({ ts: task.created, type: "add", from: task.from, to: task.to, text: task.title, task: task.id });

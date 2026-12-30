@@ -18,6 +18,8 @@ import { runState } from "./lib/team.ts";
 import { AgentsScreen } from "./screens/agents.tsx";
 import { BoardScreen, focusColumn } from "./screens/board.tsx";
 import type { BoardView } from "./screens/board.tsx";
+import { HistoryScreen } from "./screens/history.tsx";
+import type { HistoryView } from "./screens/history.tsx";
 import { NewTaskSheet } from "./screens/new-task.tsx";
 import { TeamScreen } from "./screens/team.tsx";
 import { Welcome } from "./screens/welcome.tsx";
@@ -210,12 +212,15 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
   const [open, setOpen] = useState<OpenTask | null>(null);
   const [adding, setAdding] = useState(false);
   const [view, setView] = useState<BoardView>({ search: "", filter: "all", cancelled: false });
+  const [historyView, setHistoryView] = useState<HistoryView>({ search: "", agent: "all", outcome: "all" });
   const drafts = useMemo(() => new Map<string, unknown>(), []);
   const taskLock = useMemo(() => createTaskLock(), []);
   const prevSnapshot = useRef(snapshot);
   const opener = useRef<string | null>(null);
   const tasks = useRef(snapshot.tasks);
   tasks.current = snapshot.tasks;
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
 
   useEffect(() => () => taskLock.clear(), [taskLock]);
   useEffect(() => {
@@ -258,8 +263,8 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
       const task = tasks.current.find((t) => t.id === id);
       if (!task) return;
       if (!open) opener.current = keyOfActive();
-      setOpen({ id, tab: options?.tab ?? defaultTab(task), mode: options?.mode ?? "view" });
-      if (open) setTimeout(() => document.getElementById("drawer-title")?.focus());
+      setOpen({ id, tab: options?.tab ?? defaultTab(task), mode: options?.mode ?? "view", focus: options?.focus });
+      if (open) setTimeout(() => document.querySelector<HTMLElement>(options?.focus ?? "#drawer-title")?.focus());
     },
     setOpen,
     closeTask,
@@ -289,7 +294,7 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
       if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
       if (document.querySelector("dialog[open], [role=menu]")) return;
       if ((event.target as Element).matches("input, textarea, select")) return;
-      const next = ({ "1": "team", "2": "board", "3": "agents" } as Record<string, Screen>)[event.key];
+      const next = ({ "1": "team", "2": "board", "3": "history", "4": "agents" } as Record<string, Screen>)[event.key];
       if (next) {
         setScreen(next);
         focusSoon(`nav-${next}`);
@@ -298,7 +303,7 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
         setAdding(true);
       } else if (event.key === "/") {
         event.preventDefault();
-        setScreen("board");
+        if (screenRef.current !== "history") setScreen("board");
         focusSoon("search");
       }
     };
@@ -309,7 +314,14 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
   return (
     <TaskLockContext.Provider value={taskLock}>
       <ShellContext.Provider value={shell}>
-        <Window screen={screen} view={view} setView={setView} go={go} />
+        <Window
+          screen={screen}
+          view={view}
+          setView={setView}
+          historyView={historyView}
+          setHistoryView={setHistoryView}
+          go={go}
+        />
         {openTask && open && <Drawer key={open.id} task={openTask} open={open} />}
         {adding && <NewTaskSheet onClose={() => setAdding(false)} />}
       </ShellContext.Provider>
@@ -317,8 +329,13 @@ function Project({ bridge, start, theme, setTheme, onClosed, snapshot, stale }:
   );
 }
 
-function Window({ screen, view, setView, go }: {
-  screen: Screen; view: BoardView; setView: (view: BoardView) => void; go: (screen: Screen) => void;
+function Window({ screen, view, setView, historyView, setHistoryView, go }: {
+  screen: Screen;
+  view: BoardView;
+  setView: (view: BoardView) => void;
+  historyView: HistoryView;
+  setHistoryView: (view: HistoryView) => void;
+  go: (screen: Screen) => void;
 }) {
   return (
     <div className="shell">
@@ -339,6 +356,7 @@ function Window({ screen, view, setView, go }: {
             setTimeout(() => document.getElementById("goal")?.focus());
           }} />
         )}
+        {screen === "history" && <HistoryScreen view={historyView} setView={setHistoryView} />}
         {screen === "agents" && <AgentsScreen />}
       </main>
     </div>

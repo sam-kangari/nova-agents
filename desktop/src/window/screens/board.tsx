@@ -6,13 +6,14 @@ import { useActions } from "../actions.tsx";
 import { TimeSpent } from "../components/agent-time.tsx";
 import { focusKey, focusLost } from "../components/focus.ts";
 import { useNow } from "../components/hooks.ts";
-import { Bars, Brand, Icon, Mark, Pill, Who } from "../components/icons.tsx";
+import { Brand, Icon, Mark, Pill, Who } from "../components/icons.tsx";
 import { useOverlays } from "../components/overlays.tsx";
 import type { MenuItem } from "../components/overlays.tsx";
+import { BoardProgressBar, TaskProgressBar } from "../components/progress.tsx";
 import { useTaskLock } from "../components/task-lock.ts";
 import { useShell } from "../context.ts";
 import { agentName } from "../lib/agents.ts";
-import { ago, capital, plural, since } from "../lib/format.ts";
+import { ago, capital, plural } from "../lib/format.ts";
 import { placeForDrop, placeForStep, placeForTop, queued } from "../lib/queue.ts";
 import { stuckReason } from "../lib/result.ts";
 import { actionKey } from "../lib/shortcuts.ts";
@@ -297,6 +298,7 @@ export function BoardScreen({ view, setView, onGiveGoal }: Props) {
         </div>
         <div className="chips" role="group" aria-label="Show one agent">{["all", ...agentIds].map(chip)}</div>
       </div>
+      <BoardProgressBar tasks={snapshot.tasks} />
       <p id="board-help" className="board-help muted">
         <span className="help-idle">Drag a queued task to change its order, or drop it on an agent above. Right-click for more. With keys: Alt and arrows move it, Shift F10 opens the menu.</span>
         <span className="help-drag">Drop in Queued to set the order. Drop on an agent name to hand it over.</span>
@@ -371,12 +373,6 @@ function Card(props: CardProps) {
   );
 }
 
-/** A card note that tells the time. Only these redraw every second. */
-function RunningNote({ started }: { started: number | null }) {
-  const now = useNow();
-  return <span className="card-note run"><Bars />Running {started ? since(started, now) : ""}</span>;
-}
-
 function FinishedNote({ task }: { task: Task }) {
   const now = useNow();
   return (
@@ -387,9 +383,13 @@ function FinishedNote({ task }: { task: Task }) {
 }
 
 function CardNote({ task }: { task: Task }) {
-  const { snapshot, stale, offInApp } = useShell();
+  const { snapshot, offInApp } = useShell();
   if (task.status === "running") {
-    return stale ? <span className="card-note run">Running </span> : <RunningNote started={task.started} />;
+    return (
+      <span className="card-note run card-progress">
+        <TaskProgressBar task={task} compact showBars />
+      </span>
+    );
   }
   if (task.status === "queued") {
     const agent = snapshot.agents.find((a) => a.id === task.to);

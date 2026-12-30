@@ -57,6 +57,228 @@ class OrchTests(unittest.TestCase):
     def events(self):
         return [json.loads(s) for s in (self.home / "state/events.jsonl").read_text().splitlines()]
 
+    def test_continue_from_every_status_and_retry_options(self):
+        for status in ("queued", "running", "review", "done", "failed", "blocked", "cancelled"):
+            with self.subTest(status=status):
+                tid = self.add("--body", "Original brief", "--files", "src/example.py")
+                self.write_task(tid, status=status, started=10, finished=20, order=123,
+                                result="Earlier result", attempts=1)
+                before = self.snapshot()
+                result = self.cli("continue", tid, "--note", "Add coverage", "--to", "gemini",
+                                  "--effort", "high", "--model", "new-model", "--from", "user",
+                                  "--if-status", status, code=1 if status in ("queued", "running") else 0)
+                if status in ("queued", "running"):
+                    self.assertIn("left unchanged", result.stderr)
+                    self.assertEqual(self.snapshot(), before)
+                    continue
+                self.assertEqual(result.stdout, tid + " -> queued (continued)\n")
+                task = self.task(tid)
+                self.assertEqual((task["status"], task["to"], task["effort"], task["model_override"]),
+                                 ("queued", "gemini", "high", "new-model"))
+                self.assertIsNone(task["started"])
+                self.assertIsNone(task["finished"])
+                self.assertNotIn("order", task)
+                self.assertEqual(task["result"], "Earlier result")
+                self.assertEqual(task["body"], "Original brief")
+                self.assertEqual(task["files"], ["src/example.py"])
+                self.assertEqual(task["attempts"], 1)
+                self.assertEqual(task["runs"][0]["result"], "Earlier result")
+                note = task["notes"][-1]
+                self.assertEqual(set(note), {"from", "ts", "text"})
+                self.assertEqual((note["from"], note["text"]), ("user", "FOLLOW UP: Add coverage"))
+                event = self.events()[-1]
+                self.assertEqual((event["type"], event["from"], event["to"], event["task"], event["text"]),
+                                 ("continue", "user", "gemini", tid, "Add coverage"))
+
+    def test_continue_validation_is_atomic_and_model_can_be_cleared(self):
+        tid = self.add("--model", "original")
+        self.cli("done", tid)
+        for args, code in ((("--note", ""), 1), (("--note", " \n\t"), 1),
+                           ((), 2), (("--note", "next", "--if-status", "review"), 1),
+                           (("--note", "next", "--model", "bad model"), 1),
+                           (("--note", "next", "--effort", "xhigh"), 2)):
+            before = self.snapshot()
+            self.cli("continue", tid, *args, code=code)
+            self.assertEqual(self.snapshot(), before)
+        self.cli("continue", tid, "--note", "next", "--model", "")
+        self.assertIsNone(self.task(tid)["model_override"])
+        self.assertEqual(self.task(tid)["to"], "codex")
+        self.assertEqual(self.task(tid)["effort"], "medium")
+
+    def test_run_results_survive_continue_reject_approval_and_failure(self):
+        tid = self.add()
+        self.cli("claim", "codex")
+        self.cli("submit", tid, "--result", "First result")
+        first = self.task(tid)["runs"][0]
+        self.cli("approve", tid, "--note", "Looks good")
+        self.cli("continue", tid, "--note", "Next step")
+        self.cli("claim", "codex")
+        self.assertEqual(self.task(tid)["runs"][0], first)
+        self.assertNotIn("result", self.task(tid)["runs"][1])
+        result_file = self.home / "failure.md"
+        result_file.write_text("Second result")
+        self.cli("fail", tid, "--result-file", str(result_file))
+        self.cli("reject", tid, "--note", "Fix it")
+        self.cli("claim", "codex")
+        self.cli("submit", tid)
+        task = self.task(tid)
+        self.assertEqual([r["result"] for r in task["runs"]], ["First result", "Second result", ""])
+        self.assertEqual(task["result"], "Second result")
+        self.assertEqual([n["text"] for n in task["notes"]],
+                         ["APPROVED: Looks good", "FOLLOW UP: Next step", "CHANGES REQUESTED: Fix it"])
+        self.cli("continue", tid, "--note", "Try again")
+        self.cli("claim", "codex")
+        self.cli("block", tid, "--reason", "Missing input")
+        self.cli("continue", tid, "--note", "Input supplied")
+        self.assertEqual(self.task(tid)["runs"][-1]["result"], "")
+        self.assertEqual(self.task(tid)["notes"][-2]["text"], "BLOCKED: Missing input")
+
+    def test_run_result_limit_is_utf8_bytes_and_keeps_task_result(self):
+        for command, result in (("submit", "a" * 16384), ("fail", "b" * 16385),
+                                ("submit", "\u754c" * 6000)):
+            with self.subTest(command=command, length=len(result)):
+                tid = self.add()
+                self.cli("claim", "codex")
+                self.cli(command, tid, "--result", result)
+                task = self.task(tid)
+                saved = task["runs"][-1]["result"]
+                self.assertLessEqual(len(saved.encode("utf-8")), 16384)
+                self.assertEqual(task["result"], result)
+                if len(result.encode("utf-8")) > 16384:
+                    self.assertTrue(saved.endswith("\n(cut)"))
+                    self.assertTrue(result.startswith(saved[:-6]))
+                    self.assertNotIn("\ufffd", saved)
+                else:
+                    self.assertEqual(saved, result)
+
+    def test_legacy_results_migrate_before_a_new_run(self):
+        for existing_runs in ([], [{"agent": "codex", "started": 10, "finished": 20, "outcome": "review"}]):
+            tid = self.add()
+            self.write_task(tid, status="review", started=10, finished=20,
+                            result="Saved by an older engine", runs=existing_runs)
+            self.cli("continue", tid, "--note", "Keep going")
+            self.cli("claim", "codex")
+            self.cli("submit", tid, "--result", "New result")
+            self.assertEqual([r["result"] for r in self.task(tid)["runs"]],
+                             ["Saved by an older engine", "New result"])
+
+    def test_progress_bounds_idempotence_no_events_and_display(self):
+        tid = self.add()
+        self.cli("claim", "codex")
+        self.assertNotIn("progress", self.task(tid)["runs"][-1])
+        self.assertNotIn("Progress:", self.cli("show", tid).stdout)
+        status = self.cli("status", "--plain").stdout
+        self.assertIn("waiting for a report", status)
+        self.assertIn("elapsed", status)
+        events = self.events()
+        for step, total, text in ((0, 1, ""), (2, 5, "Writing tests"), (100, 100, "x" * 120)):
+            self.cli("progress", tid, "--step", str(step), "--total", str(total), "--text", text,
+                     "--from", "codex")
+            task = self.task(tid)
+            progress = task["runs"][-1]["progress"]
+            self.assertEqual(set(progress), {"step", "total", "text", "ts"})
+            self.assertEqual((progress["step"], progress["total"], progress["text"]), (step, total, text))
+            self.assertIsInstance(progress["ts"], float)
+            self.assertEqual(self.events(), events)
+            before = self.snapshot()
+            self.cli("progress", tid, "--step", str(step), "--total", str(total), "--text", text)
+            self.assertEqual(self.snapshot(), before)
+            self.assertIn("Progress: %d/%d" % (step, total), self.cli("show", tid).stdout)
+            self.assertIn("Progress: %d/%d" % (step, total), self.cli("status", "--plain").stdout)
+        self.cli("submit", tid, "--result", "Ready")
+        self.assertEqual(self.task(tid)["runs"][-1]["progress"], progress)
+        self.cli("continue", tid, "--note", "Next")
+        self.cli("claim", "codex")
+        task = self.task(tid)
+        self.assertEqual(task["runs"][0]["progress"], progress)
+        self.assertNotIn("progress", task["runs"][1])
+        self.assertNotIn("Progress:", self.cli("show", tid).stdout)
+
+    def test_progress_invalid_values_and_closed_statuses_change_nothing(self):
+        tid = self.add()
+        self.cli("claim", "codex")
+        for step, total, text in ((5, 3, ""), (-1, 3, ""), (0, 0, ""), (1, 101, ""),
+                                  (1, -1, ""), (1, 3, "x" * 121), (1, 3, "line\nbreak"),
+                                  (1, 3, "carriage\rreturn"), (1, 3, "tab\t"), (1, 3, "\x1b[31m"),
+                                  (1, 3, "\x7f"), (1, 3, "\u0085"), (1, 3, "\u2028"),
+                                  (1, 3, "\u202e")):
+            before = self.snapshot()
+            self.cli("progress", tid, "--step", str(step), "--total", str(total), "--text", text, code=1)
+            self.assertEqual(self.snapshot(), before)
+        for args in (("--step", "1.5", "--total", "3"), ("--step", "1"), ("--total", "3")):
+            before = self.snapshot()
+            self.cli("progress", tid, *args, code=2)
+            self.assertEqual(self.snapshot(), before)
+        for status in ("queued", "review", "done", "failed", "blocked", "cancelled"):
+            self.write_task(tid, status=status)
+            before = self.snapshot()
+            self.cli("progress", tid, "--step", "1", "--total", "3", code=5)
+            self.assertEqual(self.snapshot(), before)
+
+    def test_progress_legacy_open_run_and_no_open_run(self):
+        tid = self.add()
+        self.write_task(tid, status="running", started=10, runs=[])
+        self.cli("progress", tid, "--step", "1", "--total", "3")
+        task = self.task(tid)
+        self.assertEqual(task["runs"][0]["started"], 10)
+        self.assertEqual(task["runs"][0]["progress"]["step"], 1)
+        self.write_task(tid, runs=[], started=None)
+        before = self.snapshot()
+        self.cli("progress", tid, "--step", "1", "--total", "3", code=1)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_approval_and_blocker_are_not_the_next_instruction(self):
+        module = runpy.run_path(str(ORCH))
+        task = self.task(self.add("--body", "Original brief"))
+        task.update(runs=[{"agent": "codex", "started": 1, "finished": 2, "outcome": "review", "result": "ok"}],
+                    notes=[{"from": "user", "ts": 3, "text": "APPROVED: good"},
+                           {"from": "codex", "ts": 4, "text": "BLOCKED: no key"}])
+        ending = module["continuation"](task).split("## What to do now")[1]
+        self.assertIn("Continue the original brief", ending)
+        task["notes"].insert(0, {"from": "user", "ts": 1, "text": "FOLLOW UP: Add a test"})
+        ending = module["continuation"](task).split("## What to do now")[1]
+        self.assertIn("FOLLOW UP: Add a test", ending)
+
+    def test_continuation_conversation_order_and_oldest_results_cut_first(self):
+        module = runpy.run_path(str(ORCH))
+        tid = self.add("--body", "Original brief")
+        task = self.task(tid)
+        self.assertEqual(module["continuation"](task), "")
+        task.update(status="running", runs=[
+            {"agent": "codex", "started": 1, "finished": 2, "outcome": "review", "result": "a" * 16384},
+            {"agent": "gemini", "started": 4, "finished": 5, "outcome": "failed", "result": "b" * 16384},
+            {"agent": "codex", "started": 7, "finished": 8, "outcome": "review", "result": "c" * 16384},
+            {"agent": "codex", "started": 10, "finished": None, "outcome": None}], notes=[
+            {"from": "user", "ts": 9, "text": "FOLLOW UP: Newest request"},
+            {"from": "architect", "ts": 3, "text": "CHANGES REQUESTED: Fix first"},
+            {"from": "user", "ts": 6, "text": "FOLLOW UP: Fix second"}])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            module["print_prompt_task"](task)
+        prompt = output.getvalue()
+        ordered = ["# THIS TASK CONTINUES", "Run 1", "CHANGES REQUESTED: Fix first", "Run 2",
+                   "FOLLOW UP: Fix second", "Run 3", "FOLLOW UP: Newest request", "## What to do now",
+                   "# YOUR TASK", "Original brief"]
+        self.assertEqual([prompt.index(s) for s in ordered], sorted(prompt.index(s) for s in ordered))
+        self.assertIn("Do not start over", prompt)
+        self.assertIn("not a resumed CLI session", prompt)
+        self.assertIn("## What to do now\n\nFOLLOW UP: Newest request", prompt)
+        self.assertNotIn("Run 4", prompt)
+        self.assertNotIn("a" * 100, prompt)
+        self.assertIn("c" * 16384, prompt)
+        self.assertEqual(prompt.count("(cut)"), 2)
+        self.assertEqual(task["runs"][0]["result"], "a" * 16384)
+
+    def test_continuation_keeps_result_when_old_run_details_are_missing(self):
+        tid = self.add()
+        self.cli("done", tid, "--result", "Earlier work without timing")
+        self.cli("continue", tid, "--note", "Build on it")
+        self.cli("claim", "codex")
+        module = runpy.run_path(str(ORCH))
+        history = module["continuation"](self.task(tid))
+        self.assertIn("Earlier work without timing", history)
+        self.assertLess(history.index("Earlier work without timing"), history.index("FOLLOW UP: Build on it"))
+
     def test_architect_settings_and_provider_change(self):
         self.assertEqual(self.data("architect"), {"provider": "claude", "model": None, "effort": None})
         self.cli("architect", "codex", "--model", "test/model:v1", "--effort", "xhigh")

@@ -23,6 +23,8 @@ Behavior notes:
 - If a team is already running with a different architect and you pass `--architect NAME`, the launcher saves the new choice and tells you to run `nova-agents restart` to switch panes.
 - Before opening or closing panes, `start.sh` checks `orch team --json`. If a live `app` or `headless` team holds the lock, `start.sh` prints `team held by <owner> run <run>; use that frontend to stop it` to stderr and exits `6` without opening or stopping anything (`nova-agents kill` also refuses to stop an `app` or `headless` team).
 - `start.sh` acquires the team lock as `tmux`, and `bin/architect` re-acquires for the same run with its own PID while open. When `ORCH_FRONTEND=app` is set, `bin/architect` skips acquiring the `tmux` lock, skips closing the team on exit, and skips interactive prompts (exiting with the CLI's exit code, or `127` if the CLI binary is missing).
+- Architect chats started in either frontend are remembered. `bin/architect RUN [GOAL]` starts a new chat unless `ORCH_ARCHITECT_RESUME=ID` is set. To reopen a saved chat directly in a terminal, run `ORCH_ARCHITECT_RESUME=ID "$ORCH_HOME/bin/architect" RUN [GOAL]`, using the team's run id (see `orch team --json`) if it is still running. The saved chat's provider wins over current settings; settings themselves do not change. An unknown or invalid id exits `4` before opening a provider or acquiring the team lock.
+- Resume uses `claude --resume ID`, `codex [configured options] resume [run options] ID`, or `agy --conversation ID`. The initial architect prompt is not sent again. An optional goal is the next message. `ARCHITECT_CLAUDE_CMD`, `ARCHITECT_CODEX_CMD`, and `ARCHITECT_GEMINI_CMD` still supply the executable and base options. No latest-chat shortcut is used, so a worker's chat cannot be chosen by mistake.
 
 ## Board CLI (`orch`)
 
@@ -51,7 +53,7 @@ List tasks on the board. By default, shows open tasks (`queued`, `running`, `rev
 - `--json`: output a JSON array of matching task objects.
 
 #### `orch show ID [--json]`
-The `Time` line shows agent time across all runs and the number of runs. Full task details include status, owner, priority, effort, model, working directory, dependencies, owned files, acceptance criteria, body, notes, `## RESULT`, and log path.
+The `Time` line shows agent time across all runs and the number of runs. A `Progress` line shows the latest run's reported step when one exists. Full task details include status, owner, priority, effort, model, working directory, dependencies, owned files, acceptance criteria, body, notes, `## RESULT`, and log path. `orch status` also shows running tasks' reported steps and elapsed time. Without a report it shows that it is waiting, with no estimated percentage.
 
 #### `orch tail ID [-n N]`
 Print the last `N` lines (default `40`) of `state/logs/ID.log`.
@@ -74,7 +76,7 @@ Read the board, config, agent registry, heartbeats, team status, and recent even
 - Returns `{"schema", "now", "project", "team", "architect", "agents", "tasks", "counts", "config", "events"}`:
   - `project`: `{"name", "root"}` resolved from `ORCH_PROJECT_ROOT`.
   - `team`: same structure as `orch team --json`.
-  - `architect`: `orch architect --json` fields plus `heartbeat` (`null` if absent).
+  - `architect`: `orch architect --json` fields plus `heartbeat` (`null` if absent) and `chats` (the array returned by `orch architect-chat list --json`). Older engines omit `chats`; clients should hide chat history in that case.
   - `agents`: `orch agent --json` entries, each with `heartbeat` (`null` if absent) and `models` (`low`, `medium`, `high`).
   - `tasks`: valid task objects sorted by `id` (unreadable or invalid task files are skipped rather than failing).
   - `counts`: counts for every status (`queued`, `running`, `review`, `blocked`, `done`, `failed`, `cancelled`).
@@ -125,6 +127,13 @@ Move a `running` task to `review` and store its result. Exits `5` if the task is
 #### `orch fail ID [--result TEXT | --result-file PATH] [--from AGENT]`
 Mark a `running` task `failed` and store its output. Exits `5` if the task is no longer `running`.
 
+Both `submit` and `fail` save the result on the finished `runs` entry as well as keeping the existing `task.result` behavior. Each run's result is limited to 16 KB of UTF-8 text, including a final `(cut)` line when shortened. Earlier run results survive later runs. Old run entries without results remain readable.
+
+#### `orch progress ID --step N --total M [--text T] [--from AGENT]`
+Save the latest report on the open run of a `running` task. Step must be between `0` and total, and total between `1` and `100`. Text is optional, one line, at most 120 characters, with no control characters. Invalid input changes nothing. A task that is no longer running is unchanged and returns exit `5`.
+
+The run stores `progress: {"step", "total", "text", "ts"}`. Identical values do not change the timestamp or rewrite the task, and reports write no events. A new run starts without progress. Workers read lines of the form `PROGRESS <step>/<total>: <what you do now>` from new log output on each watch tick and once at exit. They ignore prompt echoes and invalid reports. Output buffered by a CLI until exit is supported.
+
 #### `orch block ID --reason TEXT [--from AGENT]`
 Mark a `running` task `blocked` and append the reason as a note. Exits `5` if the task is no longer `running`.
 
@@ -144,13 +153,20 @@ Mark a task `done` and record an optional approval note.
 #### `orch reject ID --note TEXT [--to AGENT] [--effort low|medium|high] [--model M] [--if-status STATUS] [--from AGENT]`
 Return a task to `queued` with rework notes, clear any saved `order`, and emit a `reject` event. Optionally reassign `--to`, change `--effort`, or set a `--model` override.
 
+#### `orch continue ID --note TEXT [--to AGENT] [--effort low|medium|high] [--model M] [--if-status STATUS] [--from AGENT]`
+Continue the same ticket from `review`, `done`, `failed`, `blocked`, or `cancelled` with a new instruction. A nonempty, nonblank note is required. From `queued` or `running`, it exits nonzero without changing anything.
+
+The task returns to `queued`, clears `started`, `finished`, and saved `order`, preserves earlier runs, and appends a `FOLLOW UP: <text>` note. It emits a `continue` event and prints `T-0001 -> queued (continued)`. Optional routing, effort, and model changes work like `reject`; `--model ""` clears an override.
+
+The next worker sees `# THIS TASK CONTINUES` before the brief, earlier runs and messages in time order, and the newest message as the work to do now. It must inspect the existing files and build on them. This passes written history and files, without resuming the CLI's own session. Older results are shortened first when the conversation's result budget is exceeded. Sent-back tasks receive the same context.
+
 #### `orch requeue ID [--to AGENT] [--effort low|medium|high] [--model M] [--if-status STATUS] [--from AGENT]`
 Return a task to `queued` (for example after `blocked`, `failed`, or worker shutdown) and clear any saved `order`. Optionally update `--to`, `--effort`, or `--model`.
 
 #### `orch cancel ID [--reason TEXT] [--if-status STATUS] [--from AGENT]`
 Mark a task `cancelled`. If the task is `running`, the worker checks status every 5 seconds, kills the running subprocess tree, and returns to idle polling without submitting.
 
-`--if-status STATUS` on `approve`, `reject`, `requeue` and `cancel` changes nothing unless the task still has that status.
+`--if-status STATUS` on `approve`, `reject`, `continue`, `requeue` and `cancel` changes nothing unless the task still has that status.
 
 #### `orch rm ID [--force]`
 Move a task JSON and its logs from `state/` to `state/trash/`.
@@ -258,6 +274,19 @@ Save architect provider, model, and effort to `$ORCH_HOME/settings.json`. Takes 
 
 #### `orch architect --reset`
 Remove saved architect overrides from `$ORCH_HOME/settings.json` and revert to `config.sh`.
+
+#### `orch architect-chat save --provider claude|codex|gemini --id ID [--title T]`
+Add or refresh chat metadata in `$ORCH_HOME/state/architect-chats.json`. Each entry has `{"id", "provider", "title", "started", "last"}`. The title is the first goal, reduced to one line of at most 80 characters, or empty. Times are epoch seconds. Saving an existing id updates `last` and keeps its original title and `started`. The list is newest first by `last`, with at most 50 entries. A missing or damaged file counts as empty.
+
+Ids must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. Paths, option-like ids, and malformed ids are refused. `gemini` is the provider name for `agy`.
+
+New `claude` chats receive a generated `--session-id` and are saved by the launcher. For `codex` and `agy`, any `orch` invocation with exactly `ORCH_AGENT=architect` remembers `CODEX_THREAD_ID` or `ANTIGRAVITY_CONVERSATION_ID`, respectively. The latter name was verified in the installed `agy` binary. The launcher passes the first goal in `ORCH_ARCHITECT_TITLE` and the selected provider in `ORCH_ARCHITECT_PROVIDER`, and clears inherited provider session variables before starting the CLI. Worker identities do not trigger capture, even if they send an architect heartbeat. Until the first board call, a new `codex` or `agy` chat has no saved entry.
+
+#### `orch architect-chat list [--json]`
+List saved architect chats, newest first. `--json` prints the metadata array, or `[]` if no usable history exists. Chat contents stay in the provider's storage and are not read or copied by the engine.
+
+#### `orch architect-chat forget ID`
+Remove an id from this board's list only. It does not delete the provider's chat. Forgetting an unknown valid id has no effect. An active chat can be remembered again by its next board call.
 
 #### `orch model [--json]`
 Display the effective model, run effort, and source (`config` or `settings`) for every registered agent lane and task effort (`low`, `medium`, `high`).

@@ -52,7 +52,6 @@ test("brief, runs, messages and small events come in time order, each message on
   ];
   assert.deepEqual(lines(conversationOf(one, events)), [
     "brief: Make it",
-    "You added it",
     "codex Message: halfway",
     "run 1: first",
     "user Sent back: add a test",
@@ -75,8 +74,6 @@ test("a message only the events hold is still shown, and a plain approval is one
   ];
   assert.deepEqual(lines(conversationOf(one, events)), [
     "brief: ",
-    // The board no longer holds the event that added it.
-    "architect added it",
     "architect Sent back: retry must not charge twice",
     "You approved it",
     "You stopped it: no longer needed",
@@ -93,7 +90,7 @@ test("an old task shows its result at the last run that handed something in", ()
     status: "running", started: 50, result: "earlier", runs: [run(20, 30, "review"), run(50, null, null)],
   });
   const entries = conversationOf(running, [event(55, "msg", "codex", "working on it")]);
-  assert.deepEqual(lines(entries).slice(2), ["run 1: earlier", "codex Message: working on it", "run 2: "]);
+  assert.deepEqual(lines(entries).slice(1), ["run 1: earlier", "codex Message: working on it", "run 2: "]);
   const last = entries.at(-1)!;
   assert.ok(last.kind === "run" && last.live);
 });
@@ -103,28 +100,28 @@ test("a result is never shown twice", () => {
   const cut = task("T-0001", {
     status: "review", result: long, runs: [run(20, 30, "review", "first"), run(50, 60, "review", `${"x".repeat(10)}\n(cut)`)],
   });
-  assert.deepEqual(lines(conversationOf(cut, [])).slice(2), ["run 1: first", `run 2: ${long}`]);
+  assert.deepEqual(lines(conversationOf(cut, [])).slice(1), ["run 1: first", `run 2: ${long}`]);
 
   // The newest run was stopped and the result is still the first one's.
   const stopped = task("T-0001", {
     status: "queued", result: "first", runs: [run(20, 30, "review", "first"), run(50, 60, "requeued")],
   });
-  assert.deepEqual(lines(conversationOf(stopped, [])).slice(2), ["run 1: first", "run 2: "]);
+  assert.deepEqual(lines(conversationOf(stopped, [])).slice(1), ["run 1: first", "run 2: "]);
 });
 
 test("boards with no runs, and stopped tasks", () => {
   const bare = task("T-0001", { status: "done", result: "all good", updated: 90 });
-  assert.deepEqual(lines(conversationOf(bare, [event(80, "done", "codex", "all good")])).slice(2),
+  assert.deepEqual(lines(conversationOf(bare, [event(80, "done", "codex", "all good")])).slice(1),
     ["codex finished it", "result: all good"]);
 
   const started = task("T-0001", { status: "review", result: "all good", started: 20, finished: 30 });
-  assert.deepEqual(lines(conversationOf(started, [event(30, "submit", "codex", "all good")])).slice(2), ["run 1: all good"]);
+  assert.deepEqual(lines(conversationOf(started, [event(30, "submit", "codex", "all good")])).slice(1), ["run 1: all good"]);
 
   // Stopping puts the reason in the result: the stopped line says it.
   const cancelled = task("T-0001", { status: "cancelled", result: "not needed", updated: 30 });
-  assert.deepEqual(lines(conversationOf(cancelled, [event(30, "cancel", "user", "cancelled: not needed")])).slice(2),
+  assert.deepEqual(lines(conversationOf(cancelled, [event(30, "cancel", "user", "cancelled: not needed")])).slice(1),
     ["You stopped it: not needed"]);
   // Stopped with no reason: the result is still what the agent handed in.
-  assert.deepEqual(lines(conversationOf(cancelled, [event(30, "cancel", "user", "cancelled")])).slice(2),
+  assert.deepEqual(lines(conversationOf(cancelled, [event(30, "cancel", "user", "cancelled")])).slice(1),
     ["result: not needed", "You stopped it"]);
 });

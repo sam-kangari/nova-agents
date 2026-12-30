@@ -1054,7 +1054,10 @@ class SettingsTests(Board):
             def log_message(self, *args):
                 pass
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Tags)
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Tags)
+        except PermissionError:
+            self.skipTest("sandbox blocks binding a local HTTP server")
         threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)

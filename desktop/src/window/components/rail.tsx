@@ -13,7 +13,8 @@ import { showShortcuts } from "./shortcuts.tsx";
 const NAV: { id: Screen; label: string; icon: IconName; key: string }[] = [
   { id: "team", label: "Team", icon: "team", key: "1" },
   { id: "board", label: "Board", icon: "board", key: "2" },
-  { id: "agents", label: "Agents", icon: "agents", key: "3" },
+  { id: "history", label: "History", icon: "history", key: "3" },
+  { id: "agents", label: "Agents", icon: "agents", key: "4" },
 ];
 const THEMES: Theme[] = ["system", "light", "dark"];
 const THEME_NAMES: Record<Theme, string> = { system: "Auto", light: "Light", dark: "Dark" };

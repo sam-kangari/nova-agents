@@ -151,7 +151,7 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(self.data("snapshot", "--events", "2")["events"], self.events()[-2:])
         self.assertEqual(self.data("snapshot", "--events", "0")["events"], [])
         self.assertEqual(board["architect"].pop("heartbeat")["status"], "planning")
-        self.assertEqual(board["architect"], self.data("architect"))
+        self.assertEqual(board["architect"], dict(self.data("architect"), chats=[]))
         models = self.data("model")
         for agent in board["agents"]:
             self.assertEqual(agent.pop("models"), models[agent["id"]])

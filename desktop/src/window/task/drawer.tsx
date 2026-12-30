@@ -7,6 +7,7 @@ import { TimeSpent } from "../components/agent-time.tsx";
 import { useNow } from "../components/hooks.ts";
 import { Icon, Pill, Who } from "../components/icons.tsx";
 import { Modal } from "../components/overlays.tsx";
+import { TaskProgressBar } from "../components/progress.tsx";
 import { useShell } from "../context.ts";
 import type { OpenTask, Tab } from "../context.ts";
 import { OFF_IN_APP_TASK } from "../lib/agents.ts";
@@ -32,7 +33,7 @@ export function Drawer({ task, open }: { task: Task; open: OpenTask }) {
   const { tab } = open;
   const mode = open.mode === "sendBack" && task.status !== "review" ? "view" : open.mode;
 
-  const show = (next: Tab) => shell.setOpen({ ...open, tab: next, mode: next === "brief" && mode === "edit" ? "edit" : "view" });
+  const show = (next: Tab) => shell.setOpen({ id: open.id, tab: next, mode: next === "brief" && mode === "edit" ? "edit" : "view" });
 
   // A button that was used may be gone now: keep focus inside the panel.
   useEffect(() => {
@@ -76,7 +77,7 @@ export function Drawer({ task, open }: { task: Task; open: OpenTask }) {
     document.getElementById("drawer-title")?.focus();
   }
 
-  const initialFocus = mode === "sendBack" ? "#note" : mode === "edit" ? "#edit-title" : "#drawer-title";
+  const initialFocus = open.focus ?? (mode === "sendBack" ? "#note" : mode === "edit" ? "#edit-title" : "#drawer-title");
   return (
     <Modal className="drawer" labelledBy="drawer-title" initialFocus={initialFocus} onClose={escape} closeOnBackdrop>
       <div className="drawer-head">
@@ -165,7 +166,10 @@ function StatusBox({ task }: { task: Task }) {
   return (
     <div className={`status-box ${kind}`}>
       <Icon name={task.status} size={18} />
-      <p><strong>{head}. </strong>{text}</p>
+      <div className="status-body">
+        <p><strong>{head}. </strong>{text}</p>
+        {task.status === "running" && <TaskProgressBar task={task} />}
+      </div>
     </div>
   );
 }

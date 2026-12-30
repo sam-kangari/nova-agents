@@ -93,6 +93,8 @@ Each task file (`state/tasks/T-XXXX.json`) stores:
 - Execution metadata: `model_override`, `model` (what it actually ran on), `run_effort`, `attempts`, `runs` (list of `{"agent", "model", "effort", "started", "finished", "outcome"}`).
 - State and output: `status`, `created`, `updated`, `started`, `finished`, `notes`, `result`.
 
+Run entries may also have `result` (up to 16 KB of UTF-8 text, ending with a `(cut)` line when shortened) and `progress` (`{"step": int, "total": int, "text": string, "ts": float}`). These fields are optional for older boards. `submit` and `fail` retain each run's result, and the task-level result keeps its existing behavior. Notes retain `{from, ts, text}`, including `CHANGES REQUESTED: `, `APPROVED: `, `BLOCKED: `, and `FOLLOW UP: ` prefixes.
+
 ## Task lifecycle
 
 ```
@@ -112,6 +114,8 @@ Notes:
 - `orch claim` selects the next `queued` task in `(priority, order or created, id)` order assigned to the worker or `any` whose `deps` are all `done`.
 - If the claiming agent is disabled in the registry, `orch claim` exits `3` without claiming. Disabling an agent does not abort a task that is already `running`.
 - `orch submit`, `orch fail`, and `orch block` require the task to still be `running`; otherwise they leave the task unchanged and exit `5`.
+- `orch continue` accepts a nonblank note from review, done, failed, blocked, or cancelled. It preserves history, clears the current execution times and queue order, appends a `FOLLOW UP: ` note, emits a `continue` event, and queues the same task. Queued and running tasks are unchanged. Retry options and the status guard work like `reject`.
+- `orch progress` validates the reported step and total (`0 <= step <= total`, `1 <= total <= 100`) and one-line text (at most 120 characters, no controls), then saves only to the open run of a running task. Identical reports do not rewrite it, and progress never adds events.
 - Any non-`running` task can be moved to `state/trash/` with `orch rm` and brought back to its prior status with `orch restore`.
 
 ## Worker loop (`bin/worker`)
@@ -122,13 +126,14 @@ Each worker pane runs `bin/worker <agent-id> <run_id>` for any registered agent:
 2. **Poll and hot reload**: on each poll (`worker.poll`, default `4` s), compares the `cksum` of `settings.json`. Only when `settings.json` changes does the worker re-read `orch agent show`, `orch config`, and `orch model`, keeping idle polling lightweight. If disabled, it sends an `off` heartbeat and waits without calling `orch claim`. While idle or off, it refreshes its heartbeat roughly every 24 seconds (or on every poll tick when `worker.poll` is 24 seconds or longer).
 3. **Prompt assembly**: when `orch claim` returns a task, the worker re-reads agent, model, and worker settings for that task, verifies `$ORCH_PROJECT_ROOT/$cwd` exists (otherwise marks the task `blocked`), and builds `state/logs/T-XXXX.prompt.md` from:
    - `prompts/<agent>.md` if it exists, otherwise `prompts/worker.md` with `{agent}` and `{role}` substituted
-   - `orch show T-XXXX`
+   - Task details from the engine's shared renderer. Continued and sent-back tasks get `# THIS TASK CONTINUES` before the brief, with completed runs and notes in time order and the newest message highlighted as the next instruction. Run results have a combined 32 KB prompt budget, with older results shortened first. The worker must inspect existing work and continue it; the CLI session itself is new.
    - `orch inbox <agent>` (if non-empty)
    - `orch list --status running,queued,review` (file ownership awareness)
    - Reminder to finish with a `## RESULT` section
 4. **Execution and streaming**: splits the resolved command template on whitespace without a shell, substitutes `{model}`, `{effort}`, and `{prompt_file}` (appending the prompt text as the last argument if `{prompt_file}` is absent), and launches the CLI inside `$WORKDIR` with `< /dev/null` in its own process group, logging to `state/logs/T-XXXX.log` and streaming to the pane.
    - For `claude`-type agents whose command omits `--output-format`, `bin/worker` adds `--output-format stream-json --verbose` and wraps the process with `bin/claude-stream`. `bin/claude-stream` flushes assistant text and short one-line tool summaries (`· Tool: detail`, max 160 chars) as events arrive, passes non-JSON lines through, avoids repeating already-emitted text from the final `result` event, exits non-zero on error, and kills child processes on cancel or timeout. That keeps `T-XXXX.log` updated live so the dashboard activity wave stays active.
 5. **5-second watch loop**: every 5 seconds while the subprocess runs, the worker refreshes the `working` heartbeat, checks whether `worker.timeout_min` has elapsed, and checks the task's current status; if it is no longer `running` (for example after `orch cancel`), it kills the subprocess tree and returns to polling without calling `submit` or `fail`.
+   - Progress reads seek to a saved byte offset and read only new log bytes in bounded chunks. A bounded partial line and prompt-echo state survive between ticks. The last valid `PROGRESS <step>/<total>: <what you do now>` line is sent through `orch progress`; invalid, missing, or echoed reports have no effect. One final read before submission captures buffered output. A new run resets the cursor and starts without a report.
 6. **Result extraction**: strips ANSI escape sequences and echoed prompt text, extracts the last `## RESULT` heading (or the last 40 lines if missing), and calls `orch submit` or `orch fail`.
 7. **Shutdown cleanup**: on `INT`, `TERM`, or `HUP`, kills any active child process tree, requeues the active task, notifies `architect`, and sets the worker heartbeat to `offline`.
 

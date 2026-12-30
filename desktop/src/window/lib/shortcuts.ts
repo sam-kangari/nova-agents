@@ -11,9 +11,9 @@ export const SHORTCUTS: readonly ShortcutGroup[] = [
   {
     title: "Anywhere",
     rows: [
-      { keys: ["1", "2", "3"], does: "Open Team, Board or Agents" },
+      { keys: ["1", "2", "3", "4"], does: "Open Team, Board, History or Agents" },
       { keys: ["N"], does: "New task" },
-      { keys: ["/"], does: "Search the board" },
+      { keys: ["/"], does: "Search the board or history" },
       { keys: ["?"], does: "Show these shortcuts" },
       { keys: ["Esc"], does: "Close the panel, sheet or question" },
       { keys: ["⌘ +", "⌘ −", "⌘ 0"], does: "Zoom in, zoom out, actual size" },

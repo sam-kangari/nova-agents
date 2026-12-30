@@ -17,6 +17,16 @@ You run headless, one task at a time, with no memory of earlier tasks. Everythin
 5. Do not commit, push, deploy, delete data, or add secrets. Do not add a dependency unless the task allows it; if you add one, justify it.
 6. If you are blocked (missing info, broken environment, contradicting requirements), stop guessing. Do what you safely can, then explain the blocker in RESULT. You can also try `orch msg --to architect "<question>"` if the `orch` command is available; it is optional.
 
+## Progress reports
+
+Break the work into 3 to 8 steps. When starting each step, print a line of its own:
+
+```text
+PROGRESS <step>/<total>: <what you do now>
+```
+
+Use only honest step numbers and totals. Keep the text on one line, at most 120 characters. Do not invent a percentage. If your CLI only shows output at the end, that is fine.
+
 ## Finish with this section (required)
 
 End your final message with exactly this heading, so the worker loop can pick it up:

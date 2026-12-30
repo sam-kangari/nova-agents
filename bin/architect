@@ -40,12 +40,6 @@ close_team() {
   "$HERE/start.sh" --close-run "$RUN" >/dev/null 2>&1
   exit 0
 }
-if [ "${ORCH_FRONTEND:-tmux}" != app ]; then
-  "$ORCH" team acquire --owner tmux --run "$RUN" --pid "$$" || exit $?
-  trap close_team HUP TERM
-  trap : INT
-fi
-
 # Read provider, model, and effort from orch in one call.
 ARCH_INFO="$("$ORCH" architect --json 2>/dev/null | python3 -I -c '
 import json, sys
@@ -73,6 +67,38 @@ case "$PROVIDER" in
   claude|codex|gemini) ;;
   *) PROVIDER="${ORCH_ARCHITECT:-claude}" ;;
 esac
+
+RESUME_ID="${ORCH_ARCHITECT_RESUME:-}"
+if [ "${ORCH_ARCHITECT_RESUME+x}" = x ]; then
+  RESUME_PROVIDER="$("$ORCH" architect-chat list --json | python3 -I -c '
+import json, os, re, sys
+chat_id = os.environ.get("ORCH_ARCHITECT_RESUME", "")
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", chat_id):
+    sys.exit(4)
+try:
+    chats = json.load(sys.stdin)
+    chat = next(chat for chat in chats if chat["id"] == chat_id)
+except (ValueError, KeyError, TypeError, StopIteration):
+    sys.exit(4)
+print(chat["provider"])
+')" || {
+    printf 'Unknown or invalid architect chat id.\n' >&2
+    exit 4
+  }
+  if [ "$PROVIDER" != "$RESUME_PROVIDER" ]; then
+    ARCH_MODEL=""
+    ARCH_EFFORT=""
+  fi
+  PROVIDER="$RESUME_PROVIDER"
+fi
+
+if [ "${ORCH_FRONTEND:-tmux}" != app ]; then
+  "$ORCH" team acquire --owner tmux --run "$RUN" --pid "$$" || exit $?
+  trap close_team HUP TERM
+  trap : INT
+fi
+
+export ORCH_ARCHITECT_PROVIDER="$PROVIDER"
 
 case "$PROVIDER" in
   claude) CMD_STR="${ARCHITECT_CLAUDE_CMD:-${CLAUDE_CMD:-claude}}" ;;
@@ -121,25 +147,51 @@ build_external_prompt() {
 
 while true; do
   GOAL_TEXT="${*:-}"
+  export ORCH_ARCHITECT_TITLE="$GOAL_TEXT"
   RUN_CMD=("${BASE_CMD[@]}")
+  if [ -n "$RESUME_ID" ]; then
+    "$ORCH" architect-chat save --provider "$PROVIDER" --id "$RESUME_ID" >/dev/null
+  fi
   case "$PROVIDER" in
     claude)
       [ -n "$ARCH_MODEL" ] && RUN_CMD+=(--model "$ARCH_MODEL")
       [ -n "$ARCH_EFFORT" ] && [ "$ARCH_EFFORT" != "none" ] && RUN_CMD+=(--effort "$ARCH_EFFORT")
+      # Claude does not keep these with the chat, so a resumed one needs them too.
       [ -f "$PROMPT_FILE" ] && RUN_CMD+=(--append-system-prompt "$(cat "$PROMPT_FILE")")
-      [ -n "$GOAL_TEXT" ] && RUN_CMD+=("Use the orchestrator skill. Goal: $GOAL_TEXT")
+      if [ -n "$RESUME_ID" ]; then
+        RUN_CMD+=(--resume "$RESUME_ID")
+        [ -n "$GOAL_TEXT" ] && RUN_CMD+=(-- "$GOAL_TEXT")
+      else
+        CHAT_ID="$(python3 -I -c 'import uuid; print(uuid.uuid4())')"
+        RUN_CMD+=(--session-id "$CHAT_ID")
+        # Without a goal the chat may stay empty, and an empty chat cannot be
+        # reopened. Its first board call saves it then.
+        [ -n "$GOAL_TEXT" ] && "$ORCH" architect-chat save --provider "$PROVIDER" --id "$CHAT_ID" --title="$GOAL_TEXT" >/dev/null
+        [ -n "$GOAL_TEXT" ] && RUN_CMD+=("Use the orchestrator skill. Goal: $GOAL_TEXT")
+      fi
       ;;
     codex)
+      [ -n "$RESUME_ID" ] && RUN_CMD+=(resume)
       [ -n "$ARCH_MODEL" ] && RUN_CMD+=(--model "$ARCH_MODEL")
       [ -n "$ARCH_EFFORT" ] && RUN_CMD+=(-c "model_reasoning_effort=$ARCH_EFFORT")
       [ "$OUTSIDE_ROOT" -eq 1 ] && RUN_CMD+=(--add-dir "$HERE")
-      RUN_CMD+=("$(build_external_prompt "$GOAL_TEXT")")
+      if [ -n "$RESUME_ID" ]; then
+        RUN_CMD+=("$RESUME_ID")
+        [ -n "$GOAL_TEXT" ] && RUN_CMD+=(-- "$GOAL_TEXT")
+      else
+        RUN_CMD+=("$(build_external_prompt "$GOAL_TEXT")")
+      fi
       ;;
     gemini)
       [ -n "$ARCH_MODEL" ] && RUN_CMD+=(--model "$ARCH_MODEL")
       [ -n "$ARCH_EFFORT" ] && RUN_CMD+=(--effort "$ARCH_EFFORT")
       [ "$OUTSIDE_ROOT" -eq 1 ] && RUN_CMD+=(--add-dir "$HERE")
-      RUN_CMD+=(--prompt-interactive "$(build_external_prompt "$GOAL_TEXT")")
+      if [ -n "$RESUME_ID" ]; then
+        RUN_CMD+=(--conversation "$RESUME_ID")
+        [ -n "$GOAL_TEXT" ] && RUN_CMD+=(--prompt-interactive "$GOAL_TEXT")
+      else
+        RUN_CMD+=(--prompt-interactive "$(build_external_prompt "$GOAL_TEXT")")
+      fi
       ;;
   esac
 

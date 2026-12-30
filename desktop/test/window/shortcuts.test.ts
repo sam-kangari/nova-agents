@@ -4,6 +4,10 @@ import { actionKey, SHORTCUTS } from "../../src/window/lib/shortcuts.ts";
 
 test("no key is listed twice in a group", () => {
   assert.deepEqual(SHORTCUTS.map((g) => g.title), ["Anywhere", "Task panel", "Board", "Architect terminal", "Forms"]);
+  assert.deepEqual(SHORTCUTS[0]!.rows[0], {
+    keys: ["1", "2", "3", "4"],
+    does: "Open Team, Board, History or Agents",
+  });
   for (const group of SHORTCUTS) {
     const keys = group.rows.flatMap((row) => row.keys);
     assert.deepEqual(keys, [...new Set(keys)], group.title);
