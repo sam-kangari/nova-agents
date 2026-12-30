@@ -177,12 +177,13 @@ Limits to keep in mind:
 
 ## Dashboard keys
 
-The default view shows team status, progress bar, grouped task tabs, agent cards (or table), and live details/feed (`b` switches to the classic kanban board):
+The default view shows team status, progress bar, grouped task tabs, agent cards (or table), and live details/feed (`b` switches to the classic kanban board). `HISTORY` lists finished tasks by day, and running tasks show the step their agent reports:
 
 | Keys | Action |
 |---|---|
 | `1`-`5`, arrows / `hjkl`, `Tab`, `0` | Switch status tabs (`QUEUED`, `RUNNING`, `REVIEW`, `ISSUES`, `HISTORY`), select, auto-follow |
-| `Enter` / `Esc` | Open full task detail, press `Enter` again for live worker log, `Esc` to go back |
+| `Enter` / `Esc` | Open the task as a conversation, press `Enter` again for live worker log, `Esc` to go back |
+| `/` in `HISTORY` / `C` | Filter finished tasks / continue a finished or stopped task with a message |
 | `n` / `e` | Create a new task / edit selected task (body opens `$EDITOR`) |
 | `+` / `-` | Raise or lower selected task effort (`low`, `medium`, `high`) |
 | `a` / `r` in review | Approve / send back with a note (`R` also works) |

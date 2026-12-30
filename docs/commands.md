@@ -325,7 +325,9 @@ Overview and kanban board keys (press `?` inside the dashboard for the full list
 | `↑↓` / `j` `k` | Select a task |
 | `←→` / `h` `l` / `Tab` | Switch group (or kanban column) |
 | `0` | Follow the busiest group automatically |
-| `Enter` / `Esc` | Open task detail, press `Enter` again for live log / go back |
+| `Enter` / `Esc` | Open the task as a conversation, press `Enter` again for live log / go back |
+| `PgUp` `PgDn` / `Home` `End` in detail | Scroll 10 lines / jump to the first or latest line |
+| `/` in `HISTORY` | Filter by id, title, body, result, agent, or outcome (`Enter` keeps it, `Esc` clears it) |
 | `b` / `c` | Toggle kanban board / toggle agent cards vs table |
 | `f` / `m` | Toggle feed filter (all events vs messages) / toggle motion on or off |
 | `n` / `e` | New task / edit selected task |
@@ -333,9 +335,16 @@ Overview and kanban board keys (press `?` inside the dashboard for the full list
 | `a` in review | Approve |
 | `r` or `R` in review | Send back with a note |
 | `r` outside review | Queue again (including blocked and failed tasks) |
+| `C` | Continue a task in review, done, failed, blocked, or cancelled with a message |
 | `x` / `D` / `u` | Cancel task / remove to trash / undo last remove |
 | `M` / `S` / `s` | Models screen / settings screen / stats screen |
 | `?` / `q` | Help screen / quit |
+
+`HISTORY` (`5`) lists done, failed, and cancelled tasks, newest first under `Today`, `Yesterday`, and date headings. Each row shows the id, title, agent, outcome, agent time, and the number of runs when there is more than one. Failed tasks also stay in `ISSUES`.
+
+`C` opens a form with a message, an agent, and an effort. Type the message in place: `Enter` starts a new line, `Ctrl-E` opens `$EDITOR`, and `Ctrl-S` sends. It runs `orch continue ID --from user --if-status STATUS --note TEXT`, adding `--to` and `--effort` only when you change them.
+
+When a running task reports a step, the agent card, task row, kanban card, and detail show a bar with `step N/M` and its text. Step N means N-1 steps are finished, so the bar is never full while the task runs. Without a report no bar or percentage is shown.
 
 Settings screen (`S`) keys:
 

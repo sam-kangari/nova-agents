@@ -56,10 +56,39 @@ def feed(app, y, x, h, w):
                 break
 
 
-def detail_lines(app, task, inner):
-    """(text, style) rows describing one task."""
-    rows = [("%s  %s → %s" % (task["id"], task["status"].upper(), task["to"]), who(task["to"]))]
-    rows += [(line, "bold") for line in ui.wrap(task["title"], inner)]
+def step_bar(step, size):
+    full = min(size - 1, round(data.step_fraction(step) * size))  # never full while it runs
+    return "■" * full + "·" * (size - full)
+
+
+def step_parts(step, room, longest=6):
+    """(bar, text) for room cells. The text is shortened, then dropped, before the bar."""
+    if room < 3:
+        return "", ""
+    size = max(3, min(longest, room // 3))
+    space = room - size - 1
+    count = "%d/%d" % (step["step"], step["total"])
+    short, full = "step " + count, ui.one_line(data.step_label(step))
+    if ui.width(full) <= space:
+        text = full
+    elif space >= len(short) + 4 and full != short:
+        text = ui.clip(full, space)
+    elif space >= len(short):
+        text = short
+    elif space >= len(count):
+        text = count
+    else:
+        return step_bar(step, min(room, longest)), ""
+    return step_bar(step, size), text
+
+
+def step_lines(step, inner):
+    """The bar and the whole step text, wrapped."""
+    size = max(3, min(20, inner // 3))
+    return ui.wrap(step_bar(step, size) + " " + ui.one_line(data.step_label(step)), inner)
+
+
+def meta_lines(app, task, inner):
     meta = ["%s · %s effort · priority %s" % (task["model"] or "model set on start", task["effort"], task["priority"])]
     meta.append("Time  " + data.task_time(task, app.now))
     if task["model_override"]:
@@ -72,9 +101,75 @@ def detail_lines(app, task, inner):
         meta.append("files " + ", ".join(task["files"]))
     if task["accept"]:
         meta.append("accept " + task["accept"])
-    meta.append(data.reason(task, app.by_id, app.agents, app.now, app.registry))
-    for item in meta:
-        rows += [(line, "dim") for line in ui.wrap(item, inner)]
+    return [(line, "dim") for item in meta for line in ui.wrap(item, inner)]
+
+
+def head_lines(task, inner):
+    rows = [("%s  %s → %s" % (task["id"], task["status"].upper(), task["to"]), who(task["to"]))]
+    return rows + [(line, "bold") for line in ui.wrap(task["title"], inner)]
+
+
+def person(name):
+    return "You" if name in ("user", "you") else name or "someone"
+
+
+def entry_head(app, entry):
+    """(heading, style) of one part of a conversation."""
+    kind = entry["kind"]
+    at = data.stamp(entry["ts"], app.now) if kind != "run" or not entry["live"] else ""
+    if kind == "brief":
+        parts, style = ["Brief", "from " + person(entry["from"]), at], "title"
+    elif kind == "result":
+        parts, style = ["Result", at], "ok"
+    elif kind == "note":
+        parts, style = [entry["label"], person(entry["from"]), at], "warn"
+    else:
+        outcome = entry["outcome"] if entry["outcome"] in ("failed", "blocked", "cancelled", "requeued") else ""
+        spent = "" if entry["seconds"] is None else data.duration(entry["seconds"], spaced=True)
+        parts = ["Run %d" % entry["number"], entry["agent"],
+                 ", ".join(x for x in (entry["model"], entry["effort"]) if x),
+                 spent, "working" if entry["live"] else outcome, at]
+        style = who(entry["agent"] or "user")
+    return ui.one_line(" · ".join(p for p in parts if p)), style
+
+
+def conversation_lines(app, task, inner):
+    """(text, style) rows of the full view: facts, then everything said, then where it stands."""
+    rows = head_lines(task, inner) + meta_lines(app, task, inner)
+
+    def part(head, style, text, text_style=0):
+        rows.append(("", 0))
+        rows.extend((line, style) for line in ui.wrap(head, inner))
+        rows.extend(("  " + line, text_style) for line in ui.wrap(text.strip("\n"), inner - 2))
+
+    for entry in data.conversation(task, app.events, app.now):
+        head, style = entry_head(app, entry)
+        text, text_style = entry["text"], 0
+        if not text.strip():
+            empty = {"brief": "(no brief)", "run": "(no saved result)"}.get(entry["kind"], "(empty)")
+            text, text_style = "no result yet" if entry.get("live") else empty, "dim"
+        part(head, style, text, text_style)
+    reason = data.stop_reason(task, app.events)
+    state = data.reason(task, app.by_id, app.agents, app.now, app.registry)
+    if reason:
+        state = "cancelled: " + reason
+    elif task["status"] == "queued":
+        state = "queued, " + state
+    part("Now", "title", state, "err" if task["status"] in ("failed", "blocked") else 0)
+    step = data.task_step(task)
+    if step:
+        rows.extend(("  " + line, "title") for line in step_lines(step, inner - 2))
+    return rows
+
+
+def detail_lines(app, task, inner):
+    """(text, style) rows describing one task."""
+    rows = head_lines(task, inner)
+    step = data.task_step(task)
+    if step:
+        rows += [(line, "title") for line in step_lines(step, inner)]
+    rows += meta_lines(app, task, inner)
+    rows += [(line, "dim") for line in ui.wrap(data.reason(task, app.by_id, app.agents, app.now, app.registry), inner)]
     for label, key, style in (("result:", "result", "ok"), ("task:", "body", "title")):
         if task[key]:
             rows += [("", 0), (label, style)]
@@ -115,7 +210,7 @@ def detail(app, y, x, h, w, task, full=False):
         end = len(rows) - app.scroll
         rows = rows[max(0, end - room):end]
     else:
-        rows = detail_lines(app, task, inner)
+        rows = (conversation_lines if full else detail_lines)(app, task, inner)
         if full:
             app.scroll = min(app.scroll, max(0, len(rows) - room))
             rows = rows[app.scroll:]
@@ -125,13 +220,16 @@ def detail(app, y, x, h, w, task, full=False):
 
 def task_footer(app, *choices):
     status = (app.selected() or {}).get("status")
+    keys = []
     if status == "review":
-        prefix = " a approve  r send back"
+        keys.append("a approve  r send back")
     elif status in ("blocked", "failed", "cancelled"):
-        prefix = " r queue again"
-    else:
-        prefix = ""
-    footer(app, *choices, prefix=prefix)
+        keys.append("r queue again")
+    if status in data.CONTINUABLE:
+        keys.append("C continue")
+    if app.in_history() and not app.inspect:
+        keys.append("Esc clear filter" if app.query else "/ filter")
+    footer(app, *choices, prefix=" " + "  ".join(keys) if keys else "")
 
 
 def footer(app, *choices, prefix=""):

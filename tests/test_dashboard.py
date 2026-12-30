@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from dash import actions, cards, data, panels, ui  # noqa: E402
+from dash import actions, cards, data, panels, screens, ui  # noqa: E402
 from dash.app import App  # noqa: E402
 
 SIZES = [(44, 12), (80, 24), (100, 30), (160, 45)]
@@ -131,7 +131,9 @@ class Board(unittest.TestCase):
         (self.home / "state" / "agents" / (name + ".json")).write_text(json.dumps(record))
 
     def seed(self):
-        self.task("T-0001", "running", model="gpt-x", run_effort="xhigh", title=NASTY)
+        self.task("T-0001", "running", model="gpt-x", run_effort="xhigh", title=NASTY,
+                  runs=[{"agent": "codex", "started": self.clock.value - 30, "finished": None,
+                         "progress": {"step": 2, "total": 5, "text": NASTY, "ts": self.clock.value}}])
         self.task("T-0002", "review", to="gemini", result="## RESULT\nStatus: done\nSummary: all good")
         self.task("T-0003", "queued", deps=["T-0001"])
         self.task("T-0004", "failed", result="## RESULT\nStatus: blocked\nSummary: " + NASTY)
@@ -255,7 +257,20 @@ class RenderTests(Board):
         yield "reject"
         self.press(app, "\x1b", "D")
         yield "confirm"
-        self.press(app, "n")
+        self.press(app, "n", "5")
+        yield "history"
+        self.press(app, "/", *"漢字 nothing has this " * 5)
+        yield "filter"
+        self.press(app, "\x1b", "\n")
+        yield "conversation"
+        app.key(curses.KEY_END)
+        yield "conversation end"
+        self.press(app, "\x1b", "C")
+        yield "continue form"
+        self.press(app, "\x1b", "2", "\n")
+        yield "running conversation"
+        self.press(app, "\x1b", "b")
+        yield "board with steps"
 
     def test_every_screen_at_every_size(self):
         self.seed()
@@ -1155,7 +1170,502 @@ class SettingsTests(Board):
             app.draw()
 
 
+def run_entry(started, finished=None, **extra):
+    return dict({"agent": "codex", "model": "gpt-x", "effort": "high", "started": started,
+                 "finished": finished, "outcome": None if finished is None else "review"}, **extra)
+
+
+class StepTests(Board):
+    def running(self, step=2, total=5, text="writing the tests", tid="T-0001", **extra):
+        now = self.clock.value
+        report = {"step": step, "total": total, "text": text, "ts": now}
+        self.task(tid, "running", runs=[run_entry(now - 30, progress=report)], **extra)
+        self.agent("codex", status="working", task=tid)
+
+    def draw(self, app, *keys):
+        self.press(app, *keys)
+        app.draw()
+        return app.screen.text()
+
+    def test_card_table_board_and_detail_show_the_step(self):
+        self.running()
+        app = self.app(100, 30)
+        text = self.draw(app)
+        self.assertIn("■····· step 2/5: wri", text)                  # the card
+        self.assertIn("■····· step 2/5: writing the tests", text)    # the table row
+        self.assertRegex(text, "│ ■+·+ step 2/5: writing the tests")          # the side panel
+        self.assertIn("step 2/5: wr", self.draw(app, "b"))
+        self.assertIn("step 2/5: writing the tests", self.draw(app, "\n"))
+
+    def test_a_running_task_never_shows_a_full_bar(self):
+        for step, total, filled in ((0, 4, 0), (1, 1, 0), (1, 5, 0), (5, 5, 4), (100, 100, 99)):
+            report = {"step": step, "total": total, "text": ""}
+            self.assertEqual(data.step_fraction(report), filled / total)
+            for size in (3, 6, 20, 97):
+                bar = panels.step_bar(report, size)
+                self.assertEqual(len(bar), size)
+                self.assertIn("·", bar)
+
+    def test_the_text_goes_before_the_bar(self):
+        report = {"step": 2, "total": 5, "text": "writing the tests"}
+        self.assertEqual(panels.step_parts(report, 40)[1], "step 2/5: writing the tests")
+        self.assertEqual(panels.step_parts(report, 21)[1], "step 2/5: wri…")
+        self.assertEqual(panels.step_parts(report, 16)[1], "step 2/5")
+        self.assertEqual(panels.step_parts(report, 9)[1], "2/5")
+        self.assertEqual(panels.step_parts(report, 5), ("■····", ""))
+        for room in range(3, 60):
+            bar, text = panels.step_parts(dict(report, text="漢字" * 30), room)
+            self.assertTrue(bar)
+            self.assertLessEqual(ui.width(bar) + (ui.width(text) + 1 if text else 0), room)
+
+    def test_every_card_height_keeps_the_bar(self):
+        self.running()
+        self.task("T-0002", "queued")
+        for height in cards.HEIGHTS:
+            for width in (20, 25, 40):
+                for elapsed in (30, 100000):
+                    with self.subTest(height=height, width=width, elapsed=elapsed):
+                        app = self.app(width, height + 1)
+                        app.tasks[0]["started"] = app.now - elapsed
+                        row = app.rows()[1]
+                        cards.card(app, 0, 0, height, width, row)
+                        lines = app.screen.text().split("\n")[:height]
+                        self.assertEqual(sum("··" in line for line in lines), 1, lines)
+                        self.assertTrue(lines[-1].startswith("╰"))
+
+    def test_no_report_no_bar(self):
+        now = self.clock.value
+        self.task("T-0001", "running", runs=[run_entry(now - 30)])
+        self.agent("codex", status="working", task="T-0001")
+        app = self.app()
+        for text in (self.draw(app), self.draw(app, "b"), self.draw(app, "\n")):
+            self.assertNotIn("step ", text)
+            self.assertNotIn("%", text.split("\n")[2])
+        self.assertIsNone(data.task_step(app.tasks[0]))
+
+    def test_an_earlier_run_is_not_shown_for_a_new_one(self):
+        now = self.clock.value
+        old = run_entry(now - 90, now - 60, progress={"step": 4, "total": 5, "text": "old news"})
+        self.task("T-0001", "running", runs=[old, run_entry(now - 30)])
+        app = self.app()
+        self.assertIsNone(data.task_step(app.tasks[0]))
+        self.assertNotIn("old news", self.draw(app))
+        for status in ("review", "queued", "done", "failed"):
+            self.task("T-0001", status, runs=[run_entry(now - 30, progress={"step": 1, "total": 2, "text": "x"})])
+            self.clock.value += 1
+            app.tick()
+            self.assertIsNone(data.task_step(app.by_id["T-0001"]), status)
+
+    def test_broken_reports_are_ignored(self):
+        for report in (None, "2/5", [2, 5], {}, {"step": "2", "total": 5}, {"step": 2.0, "total": 5},
+                       {"step": True, "total": 5}, {"step": 6, "total": 5}, {"step": 0, "total": 0},
+                       {"step": -1, "total": 5}, {"step": 1, "total": 101}):
+            self.assertIsNone(data.report(report), report)
+        self.assertEqual(data.report({"step": 1, "total": 2, "text": ["no"]})["text"], "")
+
+    def test_wide_and_hostile_text(self):
+        self.running(text=NASTY * 3, title="漢字" * 40)
+        for w, h in SIZES:
+            app = self.app(w, h)
+            self.draw(app)
+            self.draw(app, "b")
+            self.draw(app, "\n")
+
+    def test_steps_do_not_move_with_motion_off(self):
+        (self.home / "settings.json").write_text(json.dumps({"dashboard": {"motion": False}}))
+        self.running()
+        app = self.app()
+        before = self.draw(app).split("\n")[1:]
+        self.assertFalse(app.animating())
+        self.clock.value += 0.01
+        self.assertEqual(self.draw(app).split("\n")[1:], before)
+
+
+class HistoryTests(Board):
+    def noon(self):
+        at = time.localtime()
+        self.clock.value = time.mktime((at.tm_year, 6, 15, 12, 0, 0, 0, 0, -1))
+        return self.clock.value
+
+    def past(self):
+        now = self.noon()
+        self.task("T-0001", "done", finished=now - 10 * 86400, title="Oldest work", body="about Kestrel",
+                  runs=[run_entry(now - 10 * 86400 - 100, now - 10 * 86400, result="made a heron")])
+        self.task("T-0002", "failed", finished=now - 86400, to="gemini", title="漢字のタスク " * 6,
+                  result="it broke", runs=[run_entry(now - 86500, now - 86450, agent="gemini"),
+                                           run_entry(now - 86440, now - 86400, agent="gemini")])
+        self.task("T-0003", "cancelled", finished=now - 3600, to="sonnet", title="Stopped one")
+        self.task("T-0004", "done", finished=now - 60, title="Newest work",
+                  runs=[run_entry(now - 312, now - 60)])
+
+    def history(self, w=100, h=30):
+        app = self.app(w, h)
+        app.key("5")
+        app.draw()
+        return app
+
+    def rows(self, app):
+        return [t["id"] for t in app.lists()[data.HISTORY]]
+
+    def screen(self, app):
+        app.draw()
+        return app.screen.text()
+
+    def test_newest_first_under_day_headings(self):
+        self.past()
+        app = self.history(100, 40)
+        self.assertEqual(self.rows(app), ["T-0004", "T-0003", "T-0002", "T-0001"])
+        lines = [line.strip() for line in app.screen.text().split("\n")]
+        start = lines.index("Today")
+        self.assertTrue(lines[start + 1].startswith("T-0004"))
+        self.assertTrue(lines[start + 2].startswith("T-0003"))
+        self.assertEqual(lines[start + 3], "Yesterday")
+        self.assertTrue(lines[start + 4].startswith("T-0002"))
+        self.assertRegex(lines[start + 5], r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), Jun 5$")
+        self.assertTrue(lines[start + 6].startswith("T-0001"))
+        self.assertIn("Dec 31, ", data.day_label(time.mktime((2001, 12, 31, 12, 0, 0, 0, 0, -1)), app.now))
+        for unknown in (0, -5):
+            self.assertEqual(data.day_label(unknown, app.now), "No date")
+
+    def test_row_says_agent_outcome_time_and_runs(self):
+        self.past()
+        text = self.screen(self.history(100, 40))
+        row = {line.split()[0]: " ".join(line.split()) for line in text.split("\n")
+               if line.strip().startswith("T-")}
+        self.assertTrue(row["T-0004"].endswith("Newest work codex done 4m 12s"), row["T-0004"])
+        self.assertTrue(row["T-0002"].endswith("gemini failed 1m 30s 2 runs"), row["T-0002"])
+        self.assertTrue(row["T-0003"].endswith("Stopped one sonnet cancelled -"), row["T-0003"])
+
+    def test_selection_skips_headings_and_stays_in_view(self):
+        self.past()
+        app = self.history(80, 24)
+        for want in ("T-0004", "T-0003", "T-0002", "T-0001", "T-0001"):
+            self.assertEqual(app.sel_id, want)
+            self.assertTrue(any(l.startswith(" " + want) for l in self.screen(app).split("\n")), want)
+            app.key(curses.KEY_DOWN)
+        for w, h in SIZES + [(36, 10)]:
+            small = self.history(w, h)
+            for _ in range(4):
+                small.key(curses.KEY_DOWN)
+                self.assertIn(small.sel_id, self.screen(small))
+
+    def test_failed_is_in_issues_and_history(self):
+        self.past()
+        app = self.history()
+        self.press(app, curses.KEY_DOWN, curses.KEY_DOWN)
+        self.clock.value += 1
+        app.tick()
+        self.assertEqual((app.sel_id, app.tab), ("T-0002", data.HISTORY))
+        self.press(app, "b", "b")
+        self.assertEqual((app.sel_id, app.tab), ("T-0002", data.HISTORY))
+        app.key("4")
+        self.assertEqual(app.sel_id, "T-0002")
+        counts = self.app()
+        counts.tasks = [t for t in counts.tasks if t["status"] != "failed"]
+        self.assertIn("2 approved   1 cancelled", self.screen(counts))
+
+    def test_filter_finds_by_each_field(self):
+        self.past()
+        app = self.history()
+        for query, found in (("t-0003", ["T-0003"]), ("newest", ["T-0004"]), ("kestrel", ["T-0001"]),
+                             ("HERON", ["T-0001"]), ("it broke", ["T-0002"]), ("gemini", ["T-0002"]),
+                             ("cancelled", ["T-0003"]), ("漢字", ["T-0002"]), ("zebra", [])):
+            app.key("/")
+            self.type(app, query)
+            self.assertEqual(self.rows(app), found, query)
+            self.assertIn("%d of 4" % len(found), self.screen(app))
+            self.assertEqual(app.sel_id, found[0] if found else None)
+            app.key("\x1b")
+            self.assertEqual((app.query, app.filtering, len(self.rows(app))), ("", False, 4))
+
+    def test_filter_keys(self):
+        self.past()
+        app = self.history()
+        self.press(app, "/", "q", "j", "?")  # typed, not commands
+        self.assertEqual((app.query, app.quit, app.view), ("qj?", False, "overview"))
+        self.press(app, "\x15", *"work")
+        self.assertIn("filter: work_", self.screen(app))
+        self.press(app, curses.KEY_DOWN, "x", curses.KEY_BACKSPACE, "\n")
+        self.assertEqual((app.query, app.filtering), ("work", False))
+        self.assertEqual(self.args(), [])
+        self.clock.value += 1
+        app.tick()  # it survives a refresh and another tab
+        self.press(app, "1", "5")
+        self.assertIn("filter: work", self.screen(app))
+        self.assertEqual(self.rows(app), ["T-0004", "T-0001"])
+        app.key("\n")
+        self.assertTrue(app.inspect)
+        self.press(app, "\x1b")
+        self.assertEqual(app.query, "work")  # leaving the detail keeps it
+        app.key("\x1b")
+        self.assertEqual(app.query, "")
+
+    def test_slash_outside_history_says_where(self):
+        self.past()
+        app = self.app()
+        self.press(app, "1", "/")
+        self.assertFalse(app.filtering)
+        self.assertIn("press 5 first", app.flash)
+
+    def test_filter_shows_at_every_size(self):
+        self.past()
+        for w, h in SIZES + [(36, 10)]:
+            app = self.history(w, h)
+            self.press(app, "/", *("漢字のタスク " * 12))
+            self.assertIn("/" if w < 44 else "filter:", self.screen(app))
+            self.assertIn("_", self.screen(app))
+
+
+class ConversationTests(Board):
+    def talk(self):
+        now = self.clock.value
+        self.task("T-0001", "done", finished=now - 5, created=now - 900, body="Build the limiter.",
+                  result="second answer",
+                  runs=[run_entry(now - 800, now - 700, result="first answer"),
+                        run_entry(now - 500, now - 400, result="second answer", effort="", model=None)],
+                  notes=[{"from": "architect", "ts": now - 600, "text": "CHANGES REQUESTED: add tests"},
+                         {"from": "user", "ts": now - 550, "text": "FOLLOW UP: and docs"},
+                         {"from": "architect", "ts": now - 5, "text": "APPROVED: good"}])
+
+    def lines(self, app, tid, inner=90):
+        return [text for text, _ in panels.conversation_lines(app, app.by_id[tid], inner)]
+
+    def test_oldest_first_with_runs_notes_and_state(self):
+        self.talk()
+        app = self.app()
+        text = "\n".join(self.lines(app, "T-0001"))
+        order = ["Brief · from architect", "Build the limiter.", "Run 1 · codex · gpt-x, high · 1m 40s",
+                 "first answer", "Sent back · architect", "add tests", "Follow up · You", "and docs",
+                 "Run 2 · codex · 1m 40s", "second answer", "Approved · architect", "good", "Now", "done 5s ago"]
+        at = [text.index(want) for want in order]
+        self.assertEqual(at, sorted(at), text)
+        self.assertEqual(text.count("second answer"), 1)
+
+    def test_long_text_wraps_and_scrolls(self):
+        now = self.clock.value
+        self.task("T-0001", "review", runs=[run_entry(now - 9, now, result="word " * 800 + "THE-END")])
+        app = self.app(80, 24)
+        self.press(app, "3", "\n")
+        app.draw()
+        self.assertNotIn("THE-END", app.screen.text())
+        app.key(curses.KEY_END)
+        app.draw()
+        self.assertIn("THE-END", app.screen.text())
+        self.assertIn("needs your review", app.screen.text())
+        app.key(curses.KEY_HOME)
+        app.draw()
+        self.assertIn("Brief", app.screen.text())
+        self.press(app, *[curses.KEY_NPAGE] * 3)
+        self.assertEqual(app.scroll, 30)
+
+    def test_the_side_panel_stays_compact(self):
+        self.talk()
+        app = self.app()
+        text = "\n".join(t for t, _ in panels.detail_lines(app, app.by_id["T-0001"], 46))
+        self.assertIn("result:", text)
+        for absent in ("Run 1", "Brief ·", "first answer"):
+            self.assertNotIn(absent, text)
+
+    def test_old_boards(self):
+        now = self.clock.value
+        self.task("T-0001", "done", finished=now - 5, started=now - 65, result="old answer")
+        self.task("T-0002", "done", finished=now - 5, result="never claimed")
+        self.task("T-0003", "queued", result="kept from before", notes=[{"from": "claude", "text": "redo it"}])
+        self.task("T-0004", "review", result="only the last",
+                  runs=[run_entry(now - 90, now - 80), run_entry(now - 40, now - 30)])
+        app = self.app()
+        first = "\n".join(self.lines(app, "T-0001"))
+        self.assertIn("Run 1 · codex · medium · 1m 00s", first)
+        self.assertIn("old answer", first)
+        self.assertIn("Result", "\n".join(self.lines(app, "T-0002")))
+        third = "\n".join(self.lines(app, "T-0003"))
+        for want in ("kept from before", "Note · architect", "redo it", "queued, ready"):
+            self.assertTrue(want in third or want == "queued, ready" and "queued, lane" in third, third)
+        fourth = self.lines(app, "T-0004")
+        self.assertEqual(sum("only the last" in line for line in fourth), 1)
+        self.assertIn("  (no saved result)", fourth)
+
+    def test_why_a_task_was_cancelled(self):
+        now = self.clock.value
+        for tid in ("T-0001", "T-0002", "T-0003"):
+            self.task(tid, "cancelled", result="words", runs=[run_entry(now - 40, now - 30, outcome="cancelled")])
+        events = [{"ts": now, "type": "cancel", "task": "T-0001", "text": "cancelled: words"},
+                  {"ts": now, "type": "cancel", "task": "T-0002", "text": "cancelled"}]
+        (self.home / "state" / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+        app = self.app()
+        with_reason = self.lines(app, "T-0001")
+        self.assertIn("  cancelled: words", with_reason)
+        self.assertIn("  (no saved result)", with_reason)
+        without = self.lines(app, "T-0002")  # the result belongs to the run
+        self.assertEqual(without[without.index("Now") + 1], "  cancelled")
+        self.assertIn("  words", without)
+        unknown = self.lines(app, "T-0003")  # nothing says which it was
+        self.assertIn("Result · %s" % data.stamp(app.by_id["T-0003"]["finished"] or app.by_id["T-0003"]["updated"],
+                                                 app.now), unknown)
+
+    def test_broken_field_types(self):
+        junk = [5, "x", None, [], {}, True, 1e400, -1e400, 10 ** 30, float("nan"), ["a"], {"a": 1}]
+        for i, value in enumerate(junk, 1):
+            self.task("T-%04d" % i, ["running", "done", "failed", "queued"][i % 4], result=value, body=value,
+                      runs=[value, {"started": value, "finished": value, "result": value, "agent": value,
+                                    "model": value, "effort": value, "outcome": value, "progress": value}],
+                      notes=[value, {"from": value, "ts": value, "text": value}], finished=value,
+                      updated=value, created=value, started=value)
+        self.task("T-0020", value="", status=[], runs=5, notes=5)
+        self.task("T-0021", "running", runs=[run_entry("soon", progress={"step": [], "total": {}})])
+        for w, h in SIZES:
+            app = self.app(w, h)
+            for key in ("1", "2", "3", "4", "5"):
+                app.key(key)
+                app.draw()
+                app.key("\n")
+                app.draw()
+                app.key("\x1b")
+            self.press(app, "/", "a", "\n", "b")
+            app.draw()
+        app = self.app()
+        for task in app.tasks:
+            self.assertTrue(self.lines(app, task["id"]))
+
+
+class ContinueTests(Board):
+    def form(self, status="done", edit=lambda text: "Keep going.\nAdd a test.\n", **extra):
+        self.task("T-0001", status, **extra)
+        app = self.app(edit_text=edit)
+        app.key({"review": "3", "failed": "4", "blocked": "4"}.get(status, "5"))
+        app.key("C")
+        return app
+
+    def write(self, app):
+        self.press(app, "\x05")  # Ctrl-E opens the editor
+
+    def test_every_finished_or_stopped_status(self):
+        for status in ("review", "done", "failed", "blocked", "cancelled"):
+            app = self.form(status)
+            self.assertIsNotNone(app.modal, status)
+            self.write(app)
+            app.key("\x13")
+            self.assertIsNone(app.modal)
+            self.assertEqual(self.args(), [["continue", "T-0001", "--from", "user", "--if-status", status,
+                                            "--note", "Keep going.\nAdd a test."]])
+
+    def test_agent_and_effort_only_when_changed(self):
+        app = self.form()
+        self.assertEqual((app.modal["agent"].value, app.modal["effort"].value), ("codex", "medium"))
+        self.write(app)
+        self.press(app, "\t", curses.KEY_RIGHT, "\t", curses.KEY_RIGHT, "\x13")
+        self.assertEqual(self.args()[0][-4:], ["--to", "gemini", "--effort", "high"])
+        app = self.form()
+        self.write(app)
+        self.press(app, "\t", curses.KEY_RIGHT, curses.KEY_LEFT, "\x13")
+        self.assertNotIn("--to", self.args()[0])
+
+    def test_message_is_typed_in_place(self):
+        def no_editor(text):
+            raise AssertionError("the editor must not open")
+        app = self.form(edit=no_editor)
+        # a paste of several lines stays in the message and sends nothing
+        self.press(app, *"One.\n\nTwo x\rThree\nFour\nFive")
+        self.assertEqual((app.modal.index, self.args()), (0, []))
+        self.press(app, *[curses.KEY_LEFT] * 4 + ["\x7f", " ", curses.KEY_END, "!"])
+        app.draw()
+        self.assertIn("Three\u21b5Four Five!", app.screen.text())
+        self.assertIn("Ctrl-S send", app.screen.text())
+        app.key("\x13")
+        self.assertIsNone(app.modal)
+        self.assertEqual(self.args()[0][-1], "One.\n\nTwo x\nThree\nFour Five!")
+
+    def test_message_may_start_with_a_dash(self):
+        app = self.form(edit=lambda text: "- one\n- two\n")
+        self.write(app)
+        app.key("\x13")
+        self.assertEqual(self.args()[0][-1], "--note=- one\n- two")
+
+    def test_message_is_required_and_shown(self):
+        app = self.form(edit=lambda text: "  \n")
+        self.write(app)
+        app.key("\x13")
+        self.assertIn("write what should happen", app.modal.error)
+        app.edit_text = app.modal.edit_text = lambda text: "漢字の依頼 " * 30 + "\nmore\nand more"
+        app.modal.index = 0
+        self.write(app)
+        for w, h in SIZES + [(36, 10)]:
+            small = self.app(w, h)
+            small.modal = app.modal
+            small.draw()
+            self.assertIn("\u21b5and more", small.screen.text())
+        self.assertEqual(self.args(), [])
+
+    def test_orch_errors_keep_the_form(self):
+        app = self.form()
+        (self.home / "fail").write_text("T-0001 is now queued, so nothing was changed.")
+        self.write(app)
+        app.key("\x13")
+        self.assertIn("nothing was changed", app.modal.error)
+        self.assertEqual(app.modal["message"].value, "Keep going.\nAdd a test.")
+        app.draw()
+        self.assertIn("nothing was changed", app.screen.text())
+        app.key("\x1b")
+        self.assertIsNone(app.modal)
+
+    def test_queued_and_running_say_why_not(self):
+        for status, why in (("queued", "already queued"), ("running", "wait for it to finish")):
+            self.task("T-0001", status)
+            app = self.app()
+            self.press(app, "1" if status == "queued" else "2", "C")
+            self.assertIsNone(app.modal)
+            self.assertIn(why, app.flash)
+            app.draw()
+            self.assertIn(why, app.screen.text())
+        self.assertEqual(self.args(), [])
+
+    def test_key_from_list_board_and_detail(self):
+        self.task("T-0001", "review")
+        for keys in (("3",), ("b",), ("3", "\n")):
+            app = self.app(160, 45)
+            self.press(app, *keys)
+            app.draw()
+            self.assertIn("C continue", app.screen.text().split("\n")[-1])
+            app.key("C")
+            self.assertIn("Continue T-0001 (review)", app.modal.title)
+        app = self.app()
+        app.key("?")
+        app.draw()
+        self.assertIn("continue with a message", " ".join(t for _, t in screens.HELP if t))
+        for status in ("queued", "running"):
+            self.task("T-0001", status)
+            app = self.app()
+            app.draw()
+            self.assertNotIn("C continue", app.screen.text())
+
+    def test_stays_on_the_list_and_takes_the_next_task(self):
+        now = self.clock.value
+        self.task("T-0002", "done", finished=now - 10)
+        app = self.form(finished=now - 5)
+        shutil.copy2(str(ROOT / "bin" / "orch"), str(self.home / "bin" / "orch"))
+        self.write(app)
+        app.key("\x13")
+        self.assertIsNone(app.modal, app.modal and app.modal.error)
+        self.assertEqual((app.tab, app.sel_id), (data.HISTORY, "T-0002"))
+        self.assertEqual(app.by_id["T-0001"]["status"], "queued")
+
+    def test_the_real_orch_takes_it(self):
+        shutil.copy2(str(ROOT / "bin" / "orch"), str(self.home / "bin" / "orch"))
+        app = self.form(edit=lambda text: "-n is not a flag here\n", result="first answer")
+        self.write(app)
+        self.press(app, "\t", curses.KEY_RIGHT, "\x13")
+        self.assertIsNone(app.modal, app.modal and app.modal.error)
+        task = app.by_id["T-0001"]
+        self.assertEqual((task["status"], task["to"]), ("queued", "gemini"))
+        self.assertEqual(task["notes"][-1]["text"], "FOLLOW UP: -n is not a flag here")
+        lines = [t for t, _ in panels.conversation_lines(app, task, 90)]
+        self.assertIn("  first answer", lines)
+        self.assertTrue(any(line.startswith("Follow up · You") for line in lines), lines)
+
+
 class TerminalTests(Board):
+    EDIT, WRITE = "edit", "write"  # Enter on a body, Ctrl-E on a message: wait until the editor has run
+
     def run_pty(self, w, h, steps):
         pid, fd = pty.fork()
         if pid == 0:
@@ -1179,11 +1689,22 @@ class TerminalTests(Board):
                         return
                     output.extend(chunk)
 
+        def edits():
+            ran = self.home / "editor.ran"
+            return ran.stat().st_size if ran.exists() else 0
+
         drain(0.8)
         for step in steps:
-            os.write(fd, step.encode())
-            # leave the editor time to hand the terminal back before typing on
-            drain(1.0 if step == "\n" else 0.12)
+            before = edits()
+            os.write(fd, {self.EDIT: b"\n", self.WRITE: b"\x05"}.get(step) or step.encode())
+            if step in (self.EDIT, self.WRITE):
+                # Ctrl-S typed while the editor still has the terminal would pause it
+                limit = time.time() + 30
+                while edits() == before and time.time() < limit:
+                    drain(0.05)
+                self.assertGreater(edits(), before, "the editor did not run")
+            # leave the screen time to hand the terminal back before typing on
+            drain(1.0 if step in ("\n", self.EDIT, self.WRITE) else 0.12)
         os.write(fd, b"q")
         status = None
         # Linux reports a closed terminal at once, so wait on the clock, not on reads
@@ -1196,7 +1717,9 @@ class TerminalTests(Board):
                 break
         else:
             os.kill(pid, 9)
-            os.waitpid(pid, 0)
+            while not os.waitpid(pid, os.WNOHANG)[0]:  # it cannot exit with output unread
+                drain(0.05)
+                time.sleep(0.02)
             self.fail("dashboard did not quit")
         os.close(fd)
         text = output.decode("utf-8", "replace")
@@ -1206,17 +1729,23 @@ class TerminalTests(Board):
     def test_pty_at_all_sizes(self):
         self.seed()
         editor = self.home / "editor"
-        editor.write_text('#!/bin/sh\necho edited > "$1"\n')
+        editor.write_text('#!/bin/sh\necho edited > "$1"\necho ran >> "%s"\n' % (self.home / "editor.ran"))
         editor.chmod(0o755)
         down, esc = "\x1bOB", "\x1b"
         # body is the tenth field: nine tabs, Enter opens the editor
         steps = ["c", "c", "\n", "\n", esc, "b", "b", "?", esc, "M", down, "\n", esc, esc, "s", esc,
                  "S", down, "A", esc, esc,
-                 "n", "ğ漢", "\t" * 9, "\n", "\x13", "1", "e", esc]
+                 "n", "ğ漢", "\t" * 9, self.EDIT, "\x13", "1", "e", esc,
+                 # History: filter to one task, read it, then continue it through the editor
+                 "5", "/", "T-0006", "\n", "\n", esc, "C", self.WRITE, "\x13", esc]
         for w, h in SIZES:
             with self.subTest(size=(w, h)):
                 self.run_pty(w, h, steps)
-                adds = [c for c in self.calls() if c["args"][:1] == ["add"]]
+                calls = self.calls()
+                self.assertEqual([c["args"] for c in calls if c["args"][:1] == ["continue"]],
+                                 [["continue", "T-0006", "--from", "user", "--if-status", "done",
+                                   "--note", "edited"]])
+                adds = [c for c in calls if c["args"][:1] == ["add"]]
                 self.assertEqual(len(adds), 1)
                 self.assertEqual(adds[0]["body"], "edited\n")
                 self.assertIn("ğ漢", adds[0]["args"])

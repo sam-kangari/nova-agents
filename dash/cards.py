@@ -81,7 +81,15 @@ def task_line(app, y, x, inner, row, changed):
     app.canvas.put(y, x, ui.clip(ui.one_line(text), inner), style)
 
 
-def activity_line(app, y, x, inner, row):
+def step_line(app, y, x, inner, row, step):
+    """The bar and step of the running task. The text gives way before the bar does."""
+    bar, text = panels.step_parts(step, inner)
+    style = "dim" if row["state"] in DIM_STATES else panels.who(row["name"])
+    app.canvas.put(y, x, bar, style)
+    app.canvas.put(y, x + len(bar) + 1, text, "dim" if row["state"] in DIM_STATES else 0, inner - len(bar) - 1)
+
+
+def activity_line(app, y, x, inner, row, step=None):
     """Elapsed time, then the wave: moving with output, flat when the task is quiet."""
     canvas = app.canvas
     task = row["task"]
@@ -103,16 +111,20 @@ def activity_line(app, y, x, inner, row):
                 shape, tail = "flat", "no output"
     if elapsed and len(elapsed) + 1 + len(tail) > inner:
         elapsed = ""
+    if step and elapsed and inner - len(elapsed) - len(tail) < 9:
+        elapsed = ""  # the bar comes before the elapsed time
     used = 0
     if elapsed:
         canvas.put(y, x, elapsed, "dim")
         used = len(elapsed) + 1
-    if not shape:
+    if not shape and not step:
         return
     space = inner - used - len(tail)
     gap = (2 if space >= 8 else 1) if tail else 0
     size = max(0, min(WAVE_MAX, space - gap))
-    if shape == "flat":
+    if step:  # a card with no line for a step shows it where the wave goes
+        step_line(app, y, x + used, size, row, step)
+    elif shape == "flat":
         canvas.put(y, x + used, WAVE[0] * size, tail_style)
     elif app.motion:
         canvas.put(y, x + used, wave(row["name"], app.now, size), panels.who(row["name"]))
@@ -179,11 +191,19 @@ def card(app, y, x, h, w, row, changed=None):
     left, inner = x + 2, w - 4
     state_line(app, y + 1, left, inner, row)
     task_line(app, y + 2, left, inner, row, changed)
-    activity_line(app, y + 3, left, inner, row)
+    # a reported step takes the lowest line the card has: its task count, else the model
+    step = data.task_step(row["task"])
+    activity_line(app, y + 3, left, inner, row, step if h < 6 else None)
     if h >= 6:
-        model_line(app, y + 4, left, inner, row)
+        if step and h == 6:
+            step_line(app, y + 4, left, inner, row, step)
+        else:
+            model_line(app, y + 4, left, inner, row)
     if h >= 7:
-        bar_line(app, y + 5, left, inner, row)
+        if step:
+            step_line(app, y + 5, left, inner, row, step)
+        else:
+            bar_line(app, y + 5, left, inner, row)
 
 
 def just_changed(app):

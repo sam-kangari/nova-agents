@@ -200,6 +200,40 @@ def reject(app, task):
                      note=ui.one_line(task["title"]))
 
 
+def follow_up(app, task):
+    """Continue a finished or stopped task with a message."""
+    tid, seen = task["id"], task["status"]
+    if seen == "queued":
+        app.say("%s is already queued: press e to change it" % tid, error=True)
+        return
+    if seen not in data.CONTINUABLE:
+        app.say("%s is running: wait for it to finish, or cancel it first (x)" % tid, error=True)
+        return
+
+    def submit(form):
+        note = form["message"].value.strip()
+        if not note:
+            return "write what should happen next"
+        args = ["continue", tid, "--from", "user", "--if-status", seen] + opt("--note", note)
+        for key, flag in (("agent", "--to"), ("effort", "--effort")):
+            if form[key].changed:
+                args += opt(flag, form[key].value)
+        ok, text = app.orch(args)
+        if not ok:
+            app.reload()
+            return text
+        app.say(tid + " queued again with your message")
+        app.step_off(tid)
+        app.reload()
+
+    app.modal = Form("Continue %s (%s)" % (tid, seen), [
+        Field("message", "message", "", "message",
+              hint="Ctrl-S send  Enter new line  Ctrl-E editor  Tab next  Esc cancel"),
+        Field("agent", "agent", task["to"], "choice", _lanes(app)),
+        Field("effort", "effort", task["effort"], "choice", data.TASK_EFFORTS),
+    ], submit, note=ui.one_line(task["title"]), edit_text=app.edit_text, action="Send")
+
+
 def requeue(app, task):
     tid = task["id"]
     if task["status"] == "queued":

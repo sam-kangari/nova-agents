@@ -4,13 +4,14 @@ import os
 import time
 
 from . import actions, board, cards, data, overview, screens, settings, ui
-from .forms import ENTER, ESC
+from .forms import BACKSPACE, ENTER, ESC
 
 SETTLE = 0.5  # seconds after the selection moves by itself during which actions are ignored
 FLASH = 2.0   # seconds a task blinks after its status changes
-TASK_KEYS = ("e", "+", "=", "-", "a", "R", "r", "x", "D")
+TASK_KEYS = ("e", "+", "=", "-", "a", "R", "r", "C", "x", "D")
 UP, DOWN = (curses.KEY_UP, "k"), (curses.KEY_DOWN, "j")
 LEFT, RIGHT = (curses.KEY_LEFT, "h"), (curses.KEY_RIGHT, "l")
+MAX_QUERY = 100
 
 
 class App:
@@ -33,6 +34,8 @@ class App:
         self.sel_id = None
         self.sel_row = 0
         self.moved_at = 0.0
+        self.query = ""          # the History filter
+        self.filtering = False   # typing it
         self.scroll = 0
         self.cursor = (0, 0)     # models screen
         self.models, self.stats, self.stats_at = {}, {}, 0.0
@@ -91,7 +94,17 @@ class App:
         return (self.back if self.view in ("models", "stats", "settings", "help") else self.view) == "board"
 
     def lists(self):
-        return data.columns(self.tasks) if self.on_board else data.groups(self.tasks)
+        if self.on_board:
+            return data.columns(self.tasks)
+        lists = data.groups(self.tasks)
+        if self.query.strip():
+            keep = self.sel_id if self.inspect else None  # do not pull away what is being read
+            lists[data.HISTORY] = [t for t in lists[data.HISTORY]
+                                   if t["id"] == keep or data.matches(t, self.query)]
+        return lists
+
+    def in_history(self):
+        return not self.on_board and self.tab == data.HISTORY
 
     @property
     def pane(self):
@@ -112,8 +125,10 @@ class App:
         if auto:
             self.tab = next((i for i in (1, 2, 3, 0, 4) if lists[i]), 0)
         task = self.by_id.get(self.sel_id)
-        if task and not auto:
-            self.pane = of[task["status"]]
+        if task and not auto and all(t["id"] != self.sel_id for t in lists[self.pane]):
+            # stay in History when only the filter hides the task
+            if not (self.query and self.in_history() and task["status"] in data.PAST):
+                self.pane = of[task["status"]]
         rows = lists[self.pane]
         ids = [t["id"] for t in rows]
         if self.sel_id not in ids:
@@ -145,6 +160,15 @@ class App:
         self.inspect = False
         self.moved_at = self.now
         self.sync()
+
+    def step_off(self, tid):
+        """Before a reload that moves the selected task away: keep this list, take its neighbour."""
+        if self.sel_id != tid:
+            return
+        rows = [t["id"] for t in self.lists()[self.pane] if t["id"] != tid]
+        self.sel_id = rows[min(self.sel_row, len(rows) - 1)] if rows else None
+        self.follow = self.inspect = False
+        self.moved_at = self.now
 
     def say(self, text, error=False):
         self.flash, self.flash_at, self.flash_error = text, self.clock(), error
@@ -229,6 +253,9 @@ class App:
             if modal.key(key) and self.modal is modal:
                 self.modal = None
                 self.sync()
+            return
+        if self.filtering:
+            self.filter_key(key)
             return
         if key in ("q", "Q", "\x03"):
             self.quit = True
@@ -338,6 +365,31 @@ class App:
         self.sel_id = ids[self.sel_row] if ids else None
         self.moved_at = 0.0
 
+    def filter_key(self, key):
+        """Keys while the History filter is being typed."""
+        query = self.query
+        if key in ENTER:
+            self.filtering = False
+        elif key in (ESC, "\x03"):
+            self.filtering, query = False, ""
+        elif key == curses.KEY_UP:
+            self.move(-1)
+        elif key == curses.KEY_DOWN:
+            self.move(1)
+        elif key in BACKSPACE:
+            query = query[:-1]
+        elif key == "\x15":  # Ctrl-U
+            query = ""
+        elif isinstance(key, str) and key.isprintable():
+            query = (query + key)[:MAX_QUERY]
+        if query != self.query:
+            self.set_query(query)
+
+    def set_query(self, query):
+        self.query, self.sel_row = query, 0
+        self.sync()
+        self.moved_at = 0.0  # the person moved it, so actions need not wait
+
     def tasks_key(self, key):
         panes = len(self.lists())
         if key in ENTER:
@@ -350,6 +402,16 @@ class App:
             if self.inspect:
                 self.inspect = False
                 self.sync()
+            elif self.query and self.in_history():
+                self.set_query("")
+        elif key == "/" and not self.inspect:
+            if self.in_history():
+                self.filtering, self.follow = True, False
+            else:
+                self.say("/ filters History: press %s5 first" % ("b, then " if self.on_board else ""))
+        elif self.inspect and key in (curses.KEY_HOME, curses.KEY_END):
+            # the log is anchored at the bottom, the conversation at the top
+            self.scroll = 0 if (key == curses.KEY_END) == self.log_view else 10 ** 6
         elif self.inspect and (key in UP or key in DOWN or key in (curses.KEY_PPAGE, curses.KEY_NPAGE)):
             step = 10 if key in (curses.KEY_PPAGE, curses.KEY_NPAGE) else 1
             older = key in UP or key == curses.KEY_PPAGE
@@ -372,7 +434,7 @@ class App:
             self.view = "overview" if self.view == "board" else "board"
             self.inspect = False
             task = self.selected()
-            if task:
+            if task and all(t["id"] != task["id"] for t in self.lists()[self.pane]):
                 self.pane = (data.COLUMN_OF if self.on_board else data.TAB_OF)[task["status"]]
             self.sync()
         elif key == "f":
@@ -401,4 +463,4 @@ class App:
             actions.reject(self, task)
         else:
             {"e": actions.edit_task, "a": actions.approve, "R": actions.reject, "r": actions.requeue,
-             "x": actions.cancel, "D": actions.remove}[key](self, task)
+             "C": actions.follow_up, "x": actions.cancel, "D": actions.remove}[key](self, task)

@@ -1,7 +1,7 @@
 """The default view: progress, tabs, agents, throughput, task table, feed and detail."""
 import time
 
-from . import cards, data, panels, ui
+from . import cards, data, history, panels, ui
 
 NARROW_TABS = ("WAIT", "RUN", "REV", "ERR", "PAST")
 TAB_STYLE = ("warn", "title", "architect", "err", "ok")
@@ -48,7 +48,7 @@ def tabs(app, y, w, buckets):
 
 
 def tip(app, y, w, buckets):
-    queued, _, review, issues, history = buckets
+    queued, _, review, issues, past = buckets
     if issues:
         text = "%d need attention   ·   4 to inspect" % len(issues)
     elif review:
@@ -56,8 +56,8 @@ def tip(app, y, w, buckets):
     elif not app.tasks:
         text = "Press n to create the first task"
     else:
-        done = sum(t["status"] == "done" for t in history)
-        text = "%d approved   %d cancelled" % (done, len(history) - done)
+        text = "%d approved   %d cancelled" % tuple(
+            sum(t["status"] == status for t in past) for status in ("done", "cancelled"))
     app.canvas.put(y, 1, text, "warn" if issues or review else "dim", w - 2)
     if w >= 80 and queued:
         tail = "Oldest queued " + data.duration(app.now - min(t["created"] for t in queued))
@@ -118,7 +118,12 @@ def table(app, y, h, w, rows):
         lead = " %s  %s " % (task["id"], ui.fit(task["to"], 9 if w >= 60 else 6))
         if w >= 76:
             lead += ui.fit(task["effort"], 7) + " "
-        why = ui.clip(ui.one_line(data.reason(task, app.by_id, app.agents, app.now, app.registry)), max(13, min(34, w * 2 // 5 - 4)))
+        limit = max(13, min(34, w * 2 // 5 - 4))
+        step = data.task_step(task)
+        if step:
+            why = " ".join(part for part in panels.step_parts(step, limit) if part)
+        else:
+            why = ui.clip(ui.one_line(data.reason(task, app.by_id, app.agents, app.now, app.registry)), limit)
         room = max(1, w - ui.width(lead) - ui.width(why) - 3)
         text = lead + ui.fit(task["title"], room) + "  " + why + " "
         if task["id"] == app.sel_id:
@@ -181,25 +186,42 @@ def draw(app):
         canvas.put(y + 1, 34, "%d approved   %d failed overall" % (
             sum(bins), sum(t["status"] == "failed" for t in app.tasks)), "dim", w - 35)
         y += 2
-    current = buckets[app.tab]
-    canvas.rule(y, "%s  %d%s" % (data.TABS[app.tab], len(current), "  ·  AUTO" if app.follow else "  ·  0 follow"),
-                "Enter inspect  ↑↓ select")
+    current = app.lists()[app.tab]
+    past = app.tab == data.HISTORY
+    if past:
+        label = history.heading(app, len(current), len(buckets[app.tab]), w)
+    else:
+        label = "%s  %d%s" % (data.TABS[app.tab], len(current), "  ·  AUTO" if app.follow else "  ·  0 follow")
+    tail = "Enter inspect  ↑↓ select"
+    if past:
+        tail = "Enter keep  Esc clear" if app.filtering else "/ filter  " + tail
+    canvas.rule(y, label, tail)
     height = h - y - 2  # rows between the rule and the footer
     show_feed = height >= 10
-    table_h = min(height - 6, max(4, min(len(current) + 1, height // 2))) if show_feed else height
-    if current:
+    listed = len(history.lines(app, current)) if past else len(current)
+    share = height - 6 if past else height // 2  # day headings take lines too
+    table_h = min(height - 6, max(4, min(listed + 1, share))) if show_feed else height
+    if current and past:
+        history.draw(app, y + 1, table_h, w, current)
+    elif current:
         table(app, y + 1, table_h, w, current)
         hint = "Enter to read the result. Use a to approve or r to send back with a note."
         if current[0]["status"] == "review" and len(current) < table_h and len(hint) <= w - 2:
             canvas.put(y + 1 + len(current), 1, hint, "dim")
     elif height > 0:
-        canvas.put(y + 1, 1, "No tasks here. 1-5 switches groups, n adds a task.", "dim", w - 2)
+        empty = "No tasks here. 1-5 switches groups, n adds a task."
+        if past and app.query:
+            empty = "Nothing matches. Esc clears the filter."
+        canvas.put(y + 1, 1, empty, "dim", w - 2)
     if show_feed:
         top, low = y + 1 + table_h, height - table_h
         split = w // 2 if w >= 78 else w
         panels.feed(app, top, 0, low, split)
         if split != w:
             panels.detail(app, top, split, low, w - split, app.selected())
+    if app.filtering:
+        panels.footer(app, " type to filter  ↑↓ select  Enter keep  Esc clear", " Enter keep  Esc clear")
+        return
     panels.task_footer(app,
                        " 1-5 groups  ↑↓ task  Enter inspect  n new  e edit  b board  c cards  M models  s stats  S settings  ? keys  q quit",
                        " 1-5  ↑↓  Enter  n new  e edit  b board  c cards  M models  S settings  ? keys  q quit",
