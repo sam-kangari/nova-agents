@@ -162,3 +162,18 @@ test("a new chat gets the first goal sent to it as its title", async (t) => {
   const saved = JSON.parse(await ws.run("architect-chat", "list", "--json")) as { id: string; title: string }[];
   assert.deepEqual(saved.filter((c) => c.title).map((c) => c.id), ["brand-new"]);
 });
+
+test("continuing on a phone types the command and never titles the chat", async (t) => {
+  const { ws, session, pty } = open(t);
+  assert.equal((await session.architectOpenPhone()).ok, false, "no project is open");
+  assert.equal((await session.openProject(ws.project)).ok, true);
+  assert.equal((await session.architectOpenPhone()).ok, false, "nothing is running");
+  assert.deepEqual(pty.written, []);
+
+  assert.equal(session.architectStart(SIZE).status, "running");
+  assert.equal((await session.architectOpenPhone()).ok, true);
+  assert.deepEqual(pty.written, ["\x1b[200~/remote-control\x1b[201~", "\r"]);
+  assert.equal((await session.architectSendGoal("add gift cards")).ok, true);
+  await ws.run("architect-chat", "save", "--provider=claude", "--id=brand-new");
+  await waitFor(() => chatsOf(session).find((c) => c.id === "brand-new")?.title === "add gift cards", "the title");
+});

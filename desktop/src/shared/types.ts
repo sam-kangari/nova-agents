@@ -391,6 +391,8 @@ export interface Bridge {
     forgetChat(id: string): Promise<Result>;
     /** Pastes the text into the running CLI and presses Enter. */
     sendGoal(text: string): Promise<Result>;
+    /** Types Claude's Remote Control command, so the chat can go on in the phone app. Claude only. */
+    openPhone(): Promise<Result>;
     /**
      * What the terminal printed so far. `onData` is silent until this is called,
      * and then brings exactly what comes after the returned text.

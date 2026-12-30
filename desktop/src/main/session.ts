@@ -308,6 +308,12 @@ export class Session {
     return result;
   }
 
+  /** Not a goal, so the chat is not titled from it. */
+  async architectOpenPhone(): Promise<Result> {
+    if (!this.active) return { ok: false, code: CODE_NOT_RUN, message: "No project is open." };
+    return this.active.architect.openPhone();
+  }
+
   architectHistory(): string {
     return this.active?.architect.history() ?? "";
   }

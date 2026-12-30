@@ -29,7 +29,7 @@ const MEANINGS: Record<IconName, string> = {
   check: "Selected, all right", arrow: "Go there", keyboard: "Keyboard shortcuts",
   power: "Start or stop the team", live: "Team is on", starting: "Team is starting", stopping: "Team is stopping",
   off: "Team or agent is off", free: "Agent is free", offline: "No connection", architect: "Architect",
-  terminal: "Command line", elsewhere: "Runs elsewhere", chat: "Chat, conversation", newchat: "New chat",
+  terminal: "Command line", elsewhere: "Runs elsewhere", phone: "Continue on phone", chat: "Chat, conversation", newchat: "New chat",
   brief: "Brief", result: "Result", log: "Log", changes: "Changes", tasks: "Tasks", note: "Note", message: "Message",
   info: "Hint", warning: "Warning", missing: "Not found", priority: "High priority",
   "effort-low": "Low effort", "effort-medium": "Medium effort", "effort-high": "High effort",

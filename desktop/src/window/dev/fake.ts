@@ -511,6 +511,10 @@ export function createFake(state: FakeState, arch?: "off" | "running" | "ended" 
         say(`${text}\n\n\x1b[36m●\x1b[0m I will split this into tasks.\n\x1b[33m>\x1b[0m `);
         return Promise.resolve(ok());
       },
+      openPhone() {
+        note("architect.openPhone");
+        return Promise.resolve(ok());
+      },
       history() {
         attached = true;
         return Promise.resolve(history);

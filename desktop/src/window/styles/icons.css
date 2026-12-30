@@ -98,6 +98,7 @@
   .i-terminal > .p-cursor { --hover: icon-blink; }
   .i-elsewhere > .p-out { --hover: icon-takeoff; }
   .i-chat { --self: icon-pop; }
+  .i-phone { --self: icon-rock; }
 
   /* ---------- entries, tabs and notes ---------- */
   .i-brief > .p-lines, .i-log > .p-lines, .i-tasks > .p-tick { --hover: icon-draw; }

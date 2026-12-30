@@ -282,6 +282,30 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
     });
   }
 
+  async function openPhone() {
+    const result = await call("phone", () => bridge.architect.openPhone());
+    if (!result) return;
+    if (result.ok) {
+      setError("");
+      terminal.current?.focus();
+    } else setError(plainError(result));
+  }
+
+  function askPhone() {
+    confirm({
+      title: "Continue on your phone?",
+      text: "If Claude is asking you something in the panel, answer that first: this presses Return there. "
+        + "Then Claude shows a link and a QR code. Scan it, or open the Claude app and tap Code. "
+        + "The first time, Claude asks you to turn Remote Control on. This computer must stay awake with the architect running. "
+        + "Messages pass through Anthropic, and the work stays on this computer. "
+        + "You need to be signed in with a Claude subscription, not an API key.",
+      actions: [
+        { label: "Not now" },
+        { label: "Show the code", cls: "primary", run: () => void openPhone() },
+      ],
+    });
+  }
+
   return (
     <section className="architect" aria-labelledby="arch-title">
       <div className="term-bar">
@@ -303,6 +327,11 @@ function ArchitectPanel({ chatRequest, onChatRequest }: ChatRequest) {
           </span>
         )}
         {running && <span className="term-keys">Ctrl Tab leaves</span>}
+        {running && provider === "claude" && (
+          <button type="button" className="btn small" data-key="arch-phone" title="Continue on phone" onClick={askPhone}>
+            <Icon name="phone" size={13} /><span className="arch-phone-label">Continue on phone</span>
+          </button>
+        )}
         {running && <button type="button" className="btn small" data-key="arch-stop" onClick={askStop}>
           <Icon name="stop" size={13} />Stop
         </button>}

@@ -372,6 +372,7 @@ function registerIpc(session: Session): void {
   handle(CH.architectStop, () => session.architectStop());
   handleAction(CH.architectForgetChat, (id) => session.runAction((e) => e.forgetChat(expectChatId(id))));
   handleAction(CH.architectSendGoal, (text) => session.architectSendGoal(expectGoal(text)));
+  handleAction(CH.architectOpenPhone, () => session.architectOpenPhone());
   handle(CH.architectHistory, () => session.architectHistory());
   handle(CH.architectNudges, () => session.nudges());
   handleAction(CH.architectAnswerNudge, (id, send) => {

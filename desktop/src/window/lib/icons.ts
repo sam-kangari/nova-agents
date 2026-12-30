@@ -137,6 +137,7 @@ export const ICON_PARTS = {
   ],
   terminal: [part("frame", "M3 4.5h18v15H3z"), part("prompt", "M7 9l3 3-3 3"), part("cursor", "M12.5 15H17")],
   elsewhere: [part("box", "M10 5.5H4.5v14h14V14"), part("out", "M14 4h6v6M20 4l-8.5 8.5")],
+  phone: [part("body", "M7 3h10v18H7z"), part("home", "M11 17.5h2")],
   chat: [part("bubble", BUBBLE), part("lines", "M8 9h8M8 12h5")],
   newchat: [part("bubble", BUBBLE), part("cross", "M12 7.5v6M9 10.5h6")],
 
