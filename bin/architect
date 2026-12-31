@@ -172,6 +172,17 @@ while true; do
       ;;
     codex)
       [ -n "$RESUME_ID" ] && RUN_CMD+=(resume)
+      # Codex can run commands in a shared background service, which does not get
+      # this environment. Without it, orch would use another project's board.
+      while IFS= read -r SETTING; do
+        RUN_CMD+=(-c "$SETTING")
+      done < <(python3 -I -c '
+import json, os
+for name in ("ORCH_HOME", "ORCH_PROJECT_ROOT", "ORCH_AGENT", "ORCH_FRONTEND",
+             "ORCH_ARCHITECT_PROVIDER", "ORCH_ARCHITECT_TITLE", "PATH"):
+    if name in os.environ:
+        print("shell_environment_policy.set.%s=%s" % (name, json.dumps(os.environ[name])))
+')
       [ -n "$ARCH_MODEL" ] && RUN_CMD+=(--model "$ARCH_MODEL")
       [ -n "$ARCH_EFFORT" ] && RUN_CMD+=(-c "model_reasoning_effort=$ARCH_EFFORT")
       [ "$OUTSIDE_ROOT" -eq 1 ] && RUN_CMD+=(--add-dir "$HERE")
