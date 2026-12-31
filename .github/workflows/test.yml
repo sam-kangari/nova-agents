@@ -19,12 +19,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # 3.9 is what macOS ships; newer Ubuntu images no longer offer it
-          - {os: macos-latest, python-version: "3.9"}
-          - {os: macos-latest, python-version: "3.13"}
-          - {os: ubuntu-22.04, python-version: "3.9"}
-          - {os: ubuntu-latest, python-version: "3.13"}
+        # 3.9 is what macOS ships; newer Ubuntu images no longer offer it.
+        # Mac machines are scarce, so the Mac jobs run on main only.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os":"ubuntu-22.04","python-version":"3.9"},{"os":"ubuntu-latest","python-version":"3.13"}]'
+          || '[{"os":"ubuntu-22.04","python-version":"3.9"},{"os":"ubuntu-latest","python-version":"3.13"},{"os":"macos-latest","python-version":"3.9"},{"os":"macos-latest","python-version":"3.13"}]') }}
 
     steps:
       - name: Checkout repository
@@ -58,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-22.04]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-22.04"]' || '["ubuntu-22.04","macos-latest"]') }}
     defaults:
       run:
         working-directory: desktop
